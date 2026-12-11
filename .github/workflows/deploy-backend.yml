@@ -26,16 +26,20 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT || 22 }}
           envs: APP_DIR,RESTART_CMD
-          script_stop: true
           script: |
             set -e
+            echo ">> Terhubung ke VPS sebagai $(whoami)"
             if [ -z "$APP_DIR" ] || [ -z "$RESTART_CMD" ]; then
-              echo "Variable VPS_APP_DIR dan VPS_RESTART_CMD belum diisi di GitHub." >&2
+              echo "GAGAL: Variable VPS_APP_DIR dan/atau VPS_RESTART_CMD belum diisi (tab Variables, bukan Secrets)." >&2
               exit 1
             fi
-            cd "$APP_DIR"
+            echo ">> Masuk folder $APP_DIR"
+            cd "$APP_DIR" || { echo "GAGAL: folder $APP_DIR tidak ada di VPS" >&2; exit 1; }
+            echo ">> git pull"
             git pull --ff-only origin main
+            echo ">> npm install"
             cd cbt-ruangbelajar-backend
             npm install --omit=dev
+            echo ">> Restart: $RESTART_CMD"
             eval "$RESTART_CMD"
-            echo "Deploy backend selesai."
+            echo ">> Deploy backend selesai."
