@@ -1,0 +1,41 @@
+name: Deploy Backend ke VPS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cbt-ruangbelajar-backend/**'
+  workflow_dispatch: # bisa dijalankan manual dari tab Actions
+
+concurrency:
+  group: deploy-backend
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy lewat SSH
+        uses: appleboy/ssh-action@v1
+        env:
+          APP_DIR: ${{ vars.VPS_APP_DIR }}
+          RESTART_CMD: ${{ vars.VPS_RESTART_CMD }}
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          port: ${{ secrets.VPS_PORT || 22 }}
+          envs: APP_DIR,RESTART_CMD
+          script_stop: true
+          script: |
+            set -e
+            if [ -z "$APP_DIR" ] || [ -z "$RESTART_CMD" ]; then
+              echo "Variable VPS_APP_DIR dan VPS_RESTART_CMD belum diisi di GitHub." >&2
+              exit 1
+            fi
+            cd "$APP_DIR"
+            git pull --ff-only origin main
+            cd cbt-ruangbelajar-backend
+            npm install --omit=dev
+            eval "$RESTART_CMD"
+            echo "Deploy backend selesai."
