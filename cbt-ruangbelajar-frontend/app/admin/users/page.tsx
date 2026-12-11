@@ -7,14 +7,17 @@ interface UserRecord {
   id: number;
   kelas_id?: string | null;
   nama: string;
-  email: string;
+  email?: string | null;
   exam_passcode?: string | null;
   asal_sekolah?: string | null;
   tingkat_kelas?: string | null;
   role?: string | null;
   login_count?: number;
   last_login?: string | null;
+  created_at?: string | null;
 }
+
+const AUTO_REFRESH_MS = 15000;
 
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
@@ -25,9 +28,9 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
 
-  const fetchUsers = useCallback(async () => {
+  const fetchUsers = useCallback(async (silent = false) => {
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
         cache: 'no-store',
       });
@@ -49,6 +52,9 @@ export default function AdminUsersPage() {
 
   useEffect(() => {
     fetchUsers();
+    // Ambil ulang data berkala agar siswa yang baru register langsung muncul
+    const timer = setInterval(() => fetchUsers(true), AUTO_REFRESH_MS);
+    return () => clearInterval(timer);
   }, [fetchUsers]);
 
   const handleDelete = async (id: number, nama: string) => {
@@ -74,7 +80,7 @@ export default function AdminUsersPage() {
     }
   };
 
-  const formatLastLogin = (val?: string | null) => {
+  const formatDateTime = (val?: string | null) => {
     if (!val) return '-';
     const date = new Date(val);
     if (Number.isNaN(date.getTime())) return val;
@@ -105,7 +111,7 @@ export default function AdminUsersPage() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={fetchUsers}
+              onClick={() => fetchUsers()}
               className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-xl text-sm font-bold transition shadow-sm"
             >
               ↻ Refresh
@@ -165,10 +171,10 @@ export default function AdminUsersPage() {
                   <tr className="bg-slate-50 text-slate-600 uppercase text-xs tracking-wider border-b border-slate-200">
                     <th className="py-3.5 px-4">ID</th>
                     <th className="py-3.5 px-4">Nama</th>
-                    <th className="py-3.5 px-4">Email</th>
                     <th className="py-3.5 px-4">Asal Sekolah</th>
                     <th className="py-3.5 px-4">Kelas</th>
                     <th className="py-3.5 px-4">Passcode</th>
+                    <th className="py-3.5 px-4">Waktu Daftar</th>
                     <th className="py-3.5 px-4">Login</th>
                     <th className="py-3.5 px-4">Terakhir Login</th>
                     <th className="py-3.5 px-4">Role</th>
@@ -185,9 +191,6 @@ export default function AdminUsersPage() {
                         {user.nama}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600">
-                        {user.email}
-                      </td>
-                      <td className="py-3.5 px-4 text-slate-600">
                         {user.asal_sekolah || '-'}
                       </td>
                       <td className="py-3.5 px-4 text-slate-600">
@@ -198,11 +201,14 @@ export default function AdminUsersPage() {
                           {user.exam_passcode || '-'}
                         </span>
                       </td>
+                      <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
+                        {formatDateTime(user.created_at)}
+                      </td>
                       <td className="py-3.5 px-4 font-semibold text-slate-700">
-                        {user.login_count ?? 1}x
+                        {user.login_count ?? 0}x
                       </td>
                       <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
-                        {formatLastLogin(user.last_login)}
+                        {Number(user.login_count ?? 0) > 0 ? formatDateTime(user.last_login) : '-'}
                       </td>
                       <td className="py-3.5 px-4">
                         <span

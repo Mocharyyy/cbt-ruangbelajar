@@ -496,7 +496,7 @@ app.post('/api/student/register', async (req, res) => {
 
     const query = `
       INSERT INTO users (nama, email, asal_sekolah, tingkat_kelas, kelas_id, exam_passcode, role, login_count, last_login)
-      VALUES (?, ?, ?, ?, ?, ?, 'siswa', 1, CURRENT_TIMESTAMP)
+      VALUES (?, ?, ?, ?, ?, ?, 'siswa', 0, CURRENT_TIMESTAMP)
       ON DUPLICATE KEY UPDATE
         nama = VALUES(nama),
         asal_sekolah = VALUES(asal_sekolah),
@@ -1185,7 +1185,7 @@ app.get('/api/admin/users', async (req, res) => {
         COALESCE(last_login, created_at) AS last_login,
         created_at
       FROM users
-      ORDER BY COALESCE(last_login, created_at) DESC, id DESC
+      ORDER BY created_at DESC, id DESC
     `;
     const [rows] = await db.query(query);
     const totalSiswa = rows.filter((u) => (u.role || 'siswa') !== 'admin').length;
