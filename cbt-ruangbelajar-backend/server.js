@@ -168,6 +168,7 @@ async function initializeDatabase() {
     await ensureColumnExists('users', 'kelas_id', 'VARCHAR(50) NULL AFTER tingkat_kelas');
     await ensureColumnExists('users', 'login_count', 'INT NOT NULL DEFAULT 1 AFTER role');
     await ensureColumnExists('users', 'last_login', 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP AFTER login_count');
+    await ensureColumnExists('users', 'created_at', 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP');
     // Email tidak lagi wajib saat registrasi siswa
     await db.query('ALTER TABLE users MODIFY email VARCHAR(255) NULL');
 
