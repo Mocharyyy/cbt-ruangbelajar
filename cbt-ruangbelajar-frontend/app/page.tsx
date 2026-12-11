@@ -43,7 +43,7 @@ function LoginPageContent() {
   const router = useRouter();
 
   const [nama, setNama] = useState('');
-  const [email, setEmail] = useState('');
+  const [studentId, setStudentId] = useState<number | string | null>(null);
   const [sekolah, setSekolah] = useState('');
   const [kelasId, setKelasId] = useState('12');
 
@@ -64,7 +64,6 @@ function LoginPageContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           nama: nama.trim(),
-          email: email.trim(),
           sekolah: sekolah.trim(),
           kelas_id: kelasId,
           tingkat_kelas: kelasId,
@@ -79,11 +78,13 @@ function LoginPageContent() {
       }
 
       const passcode = data.data?.passcode ?? '';
-      if (!passcode) {
+      const newId = data.data?.id ?? null;
+      if (!passcode || newId === null) {
         setErrorMsg('Registrasi berhasil, tetapi passcode tidak diterima dari server.');
         return;
       }
 
+      setStudentId(newId);
       setGeneratedPasscode(passcode);
       setInputPasscode(passcode);
       setStep(2);
@@ -106,7 +107,7 @@ function LoginPageContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: email.trim(),
+          user_id: studentId,
           passcode: normalizedPasscode,
         }),
       });
@@ -171,20 +172,6 @@ function LoginPageContent() {
                 placeholder="Masukkan nama lengkap"
                 value={nama}
                 onChange={(e) => setNama(e.target.value)}
-                className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-600 text-slate-800"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                Email
-              </label>
-              <input
-                type="email"
-                required
-                placeholder="contoh@gmail.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
                 className="w-full px-4 py-3 rounded-xl border border-slate-200 text-sm focus:outline-none focus:border-blue-600 text-slate-800"
               />
             </div>

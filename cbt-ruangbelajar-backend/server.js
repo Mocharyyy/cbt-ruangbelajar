@@ -153,7 +153,7 @@ async function initializeDatabase() {
       CREATE TABLE IF NOT EXISTS users (
         id INT AUTO_INCREMENT PRIMARY KEY,
         nama VARCHAR(255) NOT NULL,
-        email VARCHAR(255) NOT NULL UNIQUE,
+        email VARCHAR(255) NULL UNIQUE,
         asal_sekolah VARCHAR(255),
         tingkat_kelas VARCHAR(50),
         kelas_id VARCHAR(50),
@@ -168,6 +168,8 @@ async function initializeDatabase() {
     await ensureColumnExists('users', 'kelas_id', 'VARCHAR(50) NULL AFTER tingkat_kelas');
     await ensureColumnExists('users', 'login_count', 'INT NOT NULL DEFAULT 1 AFTER role');
     await ensureColumnExists('users', 'last_login', 'TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP AFTER login_count');
+    // Email tidak lagi wajib saat registrasi siswa
+    await db.query('ALTER TABLE users MODIFY email VARCHAR(255) NULL');
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS mapel (
@@ -483,9 +485,10 @@ function normalizeQuestionPayload(body) {
 
 app.post('/api/student/register', async (req, res) => {
   try {
-    const { nama, email, sekolah, kelas_id, tingkat_kelas } = req.body;
-    if (!nama || !email) {
-      return res.status(400).json({ success: false, message: 'Nama & email wajib diisi' });
+    const { nama, sekolah, kelas_id, tingkat_kelas } = req.body;
+    const email = typeof req.body.email === 'string' && req.body.email.trim() ? req.body.email.trim() : null;
+    if (!nama) {
+      return res.status(400).json({ success: false, message: 'Nama wajib diisi' });
     }
 
     const kelasValue = tingkat_kelas ?? kelas_id ?? '';
@@ -514,7 +517,7 @@ app.post('/api/student/register', async (req, res) => {
     ]);
 
     let userId = result.insertId || null;
-    if (!userId) {
+    if (!userId && email) {
       const [rows] = await db.query('SELECT id FROM users WHERE email = ?', [email]);
       userId = rows[0]?.id || null;
     }
@@ -540,10 +543,14 @@ app.post('/api/student/register', async (req, res) => {
 
 app.post('/api/student/verify-passcode', async (req, res) => {
   try {
-    const { email, passcode } = req.body;
+    const { user_id, email, passcode } = req.body;
+    if (!passcode || (!user_id && !email)) {
+      return res.status(400).json({ success: false, message: 'Data verifikasi tidak lengkap' });
+    }
 
-    const query = 'SELECT * FROM users WHERE email = ? AND exam_passcode = ? AND role = ?';
-    const [results] = await db.query(query, [email, passcode, 'siswa']);
+    const [results] = user_id
+      ? await db.query('SELECT * FROM users WHERE id = ? AND exam_passcode = ? AND role = ?', [user_id, passcode, 'siswa'])
+      : await db.query('SELECT * FROM users WHERE email = ? AND exam_passcode = ? AND role = ?', [email, passcode, 'siswa']);
 
     if (results.length === 0) {
       return res.status(401).json({ success: false, message: 'Passcode / Password acak salah atau tidak ditemukan!' });
