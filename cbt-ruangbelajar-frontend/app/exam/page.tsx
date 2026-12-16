@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState, Suspense, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, Suspense, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { getShuffledGroups } from '../lib/questionGroups';
 
@@ -48,6 +48,7 @@ function ExamContent() {
   const [isExamStarted, setIsExamStarted] = useState(false);
   const [showQuestionModal, setShowQuestionModal] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const hasAutoSubmitted = useRef(false);
   const [loading, setLoading] = useState(true);
 
   const [isExamFinished, setIsExamFinished] = useState(false);
@@ -159,6 +160,7 @@ function ExamContent() {
   const activeSessionId = studentExamId || 'pending';
   const timerKey = `cbt_timer_${currentUserId}_${examId}_${activeSessionId}`;
   const orderKey = `cbt_order_${currentUserId}_${examId}_${activeSessionId}`;
+  const answersKey = `cbt_answers_${currentUserId}_${examId}_${activeSessionId}`;
   const scoreKey = `cbt_score_${currentUserId}_${examId}_${activeSessionId}`;
 
   useEffect(() => {
@@ -214,6 +216,17 @@ function ExamContent() {
     setQuestionGroups(getShuffledGroups(rawQuestions, orderKey));
   }, [rawQuestions, isInitializing, isSessionPending, orderKey]);
 
+  // Pulihkan jawaban setelah refresh supaya tetap ikut dinilai.
+  useEffect(() => {
+    if (isInitializing || isSessionPending || currentUserId === 'guest') return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(answersKey) || '{}');
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+        setAnswers(saved);
+      }
+    } catch {}
+  }, [isInitializing, isSessionPending, currentUserId, answersKey]);
+
   const formatTime = (seconds: number) => {
     const h = Math.floor(seconds / 3600)
       .toString()
@@ -223,6 +236,17 @@ function ExamContent() {
       .padStart(2, '0');
     const s = (seconds % 60).toString().padStart(2, '0');
     return `${h}:${m}:${s}`;
+  };
+
+  const updateAnswer = (questionId: number, answerValue: any) => {
+    const updatedAnswers = { ...answers, [questionId]: answerValue };
+    setAnswers(updatedAnswers);
+    if (currentUserId !== 'guest') {
+      try {
+        localStorage.setItem(answersKey, JSON.stringify(updatedAnswers));
+      } catch {}
+    }
+    saveAnswerToDB(questionId, answerValue);
   };
 
   const saveAnswerToDB = async (questionId: number, answerValue: any) => {
@@ -507,7 +531,6 @@ function ExamContent() {
       setTimeLeft((prev) => {
         if (prev <= 1) {
           clearInterval(timer);
-          handleFinishExam();
           return 0;
         }
         const nextTime = prev - 1;
@@ -517,7 +540,6 @@ function ExamContent() {
     }, 1000);
 
     return () => clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     isExamStarted,
     isExamFinished,
@@ -525,6 +547,23 @@ function ExamContent() {
     isInitializing,
     timerKey,
   ]);
+
+  // Waktu habis: kumpulkan otomatis. Dipisah dari interval di atas supaya
+  // handleFinishExam memakai jawaban terbaru, bukan jawaban saat ujian dimulai.
+  useEffect(() => {
+    if (
+      !isExamStarted ||
+      isExamFinished ||
+      timeLeft > 0 ||
+      questions.length === 0 ||
+      hasAutoSubmitted.current
+    )
+      return;
+    hasAutoSubmitted.current = true;
+    setIsConfirmModalOpen(false);
+    handleFinishExam();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isExamStarted, isExamFinished, timeLeft, questions]);
 
   if (loading || isInitializing || isSessionPending) {
     return (
@@ -619,9 +658,7 @@ function ExamContent() {
 
   const handleSingleChoice = (label: string) => {
     if (isExamFinished) return;
-    const updatedAnswers = { ...answers, [currentQ.id]: label };
-    setAnswers(updatedAnswers);
-    saveAnswerToDB(currentQ.id, label);
+    updateAnswer(currentQ.id, label);
   };
 
   const handleMultipleChoice = (label: string) => {
@@ -634,9 +671,7 @@ function ExamContent() {
     const next = isChecked
       ? list.filter((a: string) => a !== normalizedLabel)
       : [...list, normalizedLabel];
-    const updatedAnswers = { ...answers, [currentQ.id]: next };
-    setAnswers(updatedAnswers);
-    saveAnswerToDB(currentQ.id, next);
+    updateAnswer(currentQ.id, next);
   };
 
   const handleTrueFalse = (optLabel: string, isTrue: boolean) => {
@@ -648,9 +683,7 @@ function ExamContent() {
         ? (currentAns as { [key: string]: boolean })
         : {};
     const nextObj = { ...prevObj, [optLabel]: isTrue };
-    const updatedAnswers = { ...answers, [currentQ.id]: nextObj };
-    setAnswers(updatedAnswers);
-    saveAnswerToDB(currentQ.id, nextObj);
+    updateAnswer(currentQ.id, nextObj);
   };
 
   const currentQuestionCorrect =
