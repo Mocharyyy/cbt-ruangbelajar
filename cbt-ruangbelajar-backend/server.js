@@ -255,6 +255,13 @@ async function initializeDatabase() {
     `);
 
     await ensureColumnType('student_exams', 'exam_id', 'VARCHAR(50) NOT NULL');
+    // Tabel lama belum tentu punya kolom yang dipakai untuk menyimpan hasil ujian
+    await ensureColumnExists('student_exams', 'score', 'INT DEFAULT 0');
+    await ensureColumnExists('student_exams', 'skor_akhir', 'INT DEFAULT 0');
+    await ensureColumnExists('student_exams', 'status_bayes', 'VARCHAR(100) DEFAULT NULL');
+    await ensureColumnExists('student_exams', 'duration', 'INT DEFAULT 0');
+    await ensureColumnExists('student_exams', 'detail_jawaban', 'LONGTEXT NULL');
+    await ensureColumnExists('student_exams', 'finished_at', 'DATETIME NULL');
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS student_answers (
@@ -491,53 +498,69 @@ function normalizeQuestionPayload(body) {
 // ENDPOINT AUTH & PENDAFTARAN SISWA
 // ==========================================
 
+const cleanText = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
+
+// Siswa yang sama = nama, sekolah, dan kelas sama (huruf besar/kecil diabaikan)
+const SAME_STUDENT_SQL = `
+  role = 'siswa'
+  AND LOWER(TRIM(nama)) = LOWER(?)
+  AND LOWER(TRIM(COALESCE(asal_sekolah, ''))) = LOWER(?)
+  AND COALESCE(NULLIF(tingkat_kelas, ''), kelas_id, '') = ?
+`;
+
+async function hasFinishedAllExams(user) {
+  const jenjang = resolveJenjangLabel(user.tingkat_kelas || user.kelas_id || 6);
+  const [rows] = await db.query(
+    `SELECT COUNT(DISTINCT e.id) AS total, COUNT(DISTINCT se.exam_id) AS selesai
+     FROM exams e
+     LEFT JOIN student_exams se
+       ON LOWER(TRIM(se.exam_id)) = e.id AND se.user_id = ? AND se.status = 'completed'
+     WHERE e.jenjang = ?`,
+    [user.id, jenjang]
+  );
+  const total = Number(rows[0]?.total || 0);
+  return total > 0 && Number(rows[0].selesai) >= total;
+}
+
 app.post('/api/student/register', async (req, res) => {
   try {
-    const { nama, sekolah, kelas_id, tingkat_kelas } = req.body;
-    const email = typeof req.body.email === 'string' && req.body.email.trim() ? req.body.email.trim() : null;
+    const nama = cleanText(req.body.nama);
+    const sekolah = cleanText(req.body.sekolah);
+    const email = cleanText(req.body.email) || null;
+    const kelasValue = cleanText(req.body.tingkat_kelas ?? req.body.kelas_id);
     if (!nama) {
       return res.status(400).json({ success: false, message: 'Nama wajib diisi' });
     }
 
-    const kelasValue = tingkat_kelas ?? kelas_id ?? '';
-    const generatedPasscode = 'TK' + Math.random().toString(36).substring(2, 6).toUpperCase();
-
-    const query = `
-      INSERT INTO users (nama, email, asal_sekolah, tingkat_kelas, kelas_id, exam_passcode, role, login_count, last_login)
-      VALUES (?, ?, ?, ?, ?, ?, 'siswa', 0, CURRENT_TIMESTAMP)
-      ON DUPLICATE KEY UPDATE
-        nama = VALUES(nama),
-        asal_sekolah = VALUES(asal_sekolah),
-        tingkat_kelas = VALUES(tingkat_kelas),
-        kelas_id = VALUES(kelas_id),
-        exam_passcode = VALUES(exam_passcode),
-        login_count = COALESCE(login_count, 0) + 1,
-        last_login = CURRENT_TIMESTAMP
-    `;
-
-    const [result] = await db.query(query, [
-      nama,
-      email,
-      sekolah || '',
-      String(kelasValue),
-      String(kelasValue),
-      generatedPasscode
-    ]);
-
-    let userId = result.insertId || null;
-    if (!userId && email) {
-      const [rows] = await db.query('SELECT id FROM users WHERE email = ?', [email]);
-      userId = rows[0]?.id || null;
+    // Satu siswa hanya mendapat satu token. Token lama tidak dikirim ulang
+    // supaya orang lain tidak bisa mengambilnya hanya dengan mengetik nama.
+    const [existing] = await db.query(
+      `SELECT id FROM users WHERE (${SAME_STUDENT_SQL}) OR (? IS NOT NULL AND email = ?) LIMIT 1`,
+      [nama, sekolah, kelasValue, email, email]
+    );
+    if (existing.length > 0) {
+      return res.json({
+        success: true,
+        already_registered: true,
+        message: 'Anda sudah terdaftar. Masukkan token yang sudah Anda terima, atau tanyakan ke admin jika lupa.'
+      });
     }
+
+    const generatedPasscode = 'TK' + Math.random().toString(36).substring(2, 6).toUpperCase();
+    const [result] = await db.query(
+      `INSERT INTO users (nama, email, asal_sekolah, tingkat_kelas, kelas_id, exam_passcode, role, login_count, last_login)
+       VALUES (?, ?, ?, ?, ?, ?, 'siswa', 0, CURRENT_TIMESTAMP)`,
+      [nama, email, sekolah, kelasValue, kelasValue, generatedPasscode]
+    );
 
     return res.json({
       success: true,
       message: 'Registrasi berhasil',
       data: {
-        id: userId,
+        id: result.insertId,
         nama,
         email,
-        sekolah: sekolah || '',
+        sekolah,
         kelas_id: kelasValue,
         tingkat_kelas: kelasValue,
         passcode: generatedPasscode
@@ -552,19 +575,36 @@ app.post('/api/student/register', async (req, res) => {
 app.post('/api/student/verify-passcode', async (req, res) => {
   try {
     const { user_id, email, passcode } = req.body;
-    if (!passcode || (!user_id && !email)) {
+    const nama = cleanText(req.body.nama);
+    if (!passcode || (!user_id && !email && !nama)) {
       return res.status(400).json({ success: false, message: 'Data verifikasi tidak lengkap' });
     }
 
-    const [results] = user_id
-      ? await db.query('SELECT * FROM users WHERE id = ? AND exam_passcode = ? AND role = ?', [user_id, passcode, 'siswa'])
-      : await db.query('SELECT * FROM users WHERE email = ? AND exam_passcode = ? AND role = ?', [email, passcode, 'siswa']);
+    let results;
+    if (user_id) {
+      [results] = await db.query('SELECT * FROM users WHERE id = ? AND exam_passcode = ? AND role = ?', [user_id, passcode, 'siswa']);
+    } else if (email) {
+      [results] = await db.query('SELECT * FROM users WHERE email = ? AND exam_passcode = ? AND role = ?', [email, passcode, 'siswa']);
+    } else {
+      [results] = await db.query(
+        `SELECT * FROM users WHERE ${SAME_STUDENT_SQL} AND exam_passcode = ?`,
+        [nama, cleanText(req.body.sekolah), cleanText(req.body.tingkat_kelas ?? req.body.kelas_id), passcode]
+      );
+    }
 
     if (results.length === 0) {
-      return res.status(401).json({ success: false, message: 'Passcode / Password acak salah atau tidak ditemukan!' });
+      return res.status(401).json({ success: false, message: 'Token salah atau tidak ditemukan!' });
     }
 
     const user = results[0];
+    if (await hasFinishedAllExams(user)) {
+      return res.status(403).json({
+        success: false,
+        is_finished: true,
+        message: 'Token sudah tidak berlaku karena semua ujian Anda telah selesai.'
+      });
+    }
+
     await db.query(
       'UPDATE users SET login_count = COALESCE(login_count, 0) + 1, last_login = CURRENT_TIMESTAMP WHERE id = ?',
       [user.id]
@@ -908,7 +948,19 @@ app.get('/api/exams', async (req, res) => {
       ORDER BY FIELD(exams.id, 'sd_bindo', 'sd_mtk', 'smp_bindo', 'smp_mtk', 'sma_smk_bindo', 'sma_smk_mtk')
     `;
 
-    const [exams] = await db.query(queryStudent, [jenjangLabel]);
+    const [examRows] = await db.query(queryStudent, [jenjangLabel]);
+    const [doneRows] = await db.query(
+      `SELECT LOWER(TRIM(exam_id)) AS exam_id, score FROM student_exams
+       WHERE user_id = ? AND status = 'completed' ORDER BY id DESC`,
+      [user.id]
+    );
+    // Urut id menurun, jadi hasil pertama (id terkecil) yang dipakai
+    const doneScores = new Map(doneRows.map((row) => [row.exam_id, Number(row.score || 0)]));
+    const exams = examRows.map((exam) => ({
+      ...exam,
+      is_completed: doneScores.has(exam.id),
+      score: doneScores.get(exam.id) ?? null
+    }));
 
     return res.json({
       success: true,
@@ -939,7 +991,7 @@ app.post('/api/student/start-exam', async (req, res) => {
     const examIdStr = normalizeExamIdValue(exam_id);
 
     const [completedExam] = await db.query(
-      `SELECT id, status FROM student_exams WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'completed'`,
+      `SELECT id, score FROM student_exams WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'completed' ORDER BY id LIMIT 1`,
       [user_id, examIdStr]
     );
 
@@ -947,13 +999,14 @@ app.post('/api/student/start-exam', async (req, res) => {
       return res.json({
         success: false,
         is_completed: true,
-        message: 'Ujian ini sudah diselesaikan. Anda tidak dapat mengulanginya kecuali direset oleh Admin.',
-        student_exam_id: completedExam[0].id
+        message: 'Ujian ini sudah Anda selesaikan dan tidak dapat dikerjakan lagi.',
+        student_exam_id: completedExam[0].id,
+        final_score: Number(completedExam[0].score || 0)
       });
     }
 
     const [existingExam] = await db.query(
-      `SELECT id FROM student_exams WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'ongoing'`,
+      `SELECT id FROM student_exams WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'ongoing' ORDER BY id LIMIT 1`,
       [user_id, examIdStr]
     );
 
@@ -989,6 +1042,14 @@ app.post('/api/student/answer', async (req, res) => {
       });
     }
 
+    const [sessionRows] = await db.query('SELECT status FROM student_exams WHERE id = ?', [student_exam_id]);
+    if (sessionRows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Sesi ujian tidak ditemukan' });
+    }
+    if (sessionRows[0].status === 'completed') {
+      return res.status(409).json({ success: false, is_completed: true, message: 'Ujian sudah selesai, jawaban tidak dapat diubah.' });
+    }
+
     const formattedJawaban = typeof jawaban === 'object'
       ? JSON.stringify(jawaban)
       : jawaban;
@@ -1022,15 +1083,42 @@ app.post('/api/exam/finish', async (req, res) => {
     const durationVal = duration !== undefined ? Number(duration) || 0 : 0;
     const answersString = answers ? JSON.stringify(answers) : null;
 
-    const [examRow] = await db.query('SELECT user_id FROM student_exams WHERE id = ?', [student_exam_id]);
-    const userId = examRow.length > 0 ? examRow[0].user_id : null;
+    const [examRow] = await db.query('SELECT user_id, exam_id FROM student_exams WHERE id = ?', [student_exam_id]);
+    if (examRow.length === 0) {
+      return res.status(404).json({ success: false, message: 'Sesi ujian tidak ditemukan' });
+    }
+    const userId = examRow[0].user_id;
 
-    await db.query(
-      `UPDATE student_exams
-       SET score = ?, skor_akhir = ?, status = 'completed', duration = ?, detail_jawaban = ?
-       WHERE id = ?`,
-      [scoreVal, scoreVal, durationVal, answersString, student_exam_id]
-    );
+    const findCompleted = async () => {
+      const [rows] = await db.query(
+        `SELECT score, status_bayes FROM student_exams
+         WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'completed' ORDER BY id LIMIT 1`,
+        [userId, normalizeExamIdValue(examRow[0].exam_id)]
+      );
+      return rows[0];
+    };
+
+    // Nilai pertama yang tersimpan bersifat final. Syarat status di UPDATE
+    // mencegah dua permintaan bersamaan saling menimpa.
+    let completed = await findCompleted();
+    if (!completed) {
+      const [updated] = await db.query(
+        `UPDATE student_exams
+         SET score = ?, skor_akhir = ?, status = 'completed', duration = ?, detail_jawaban = ?, finished_at = NOW()
+         WHERE id = ? AND status <> 'completed'`,
+        [scoreVal, scoreVal, durationVal, answersString, student_exam_id]
+      );
+      if (updated.affectedRows === 0) completed = await findCompleted();
+    }
+    if (completed) {
+      return res.status(409).json({
+        success: false,
+        is_completed: true,
+        message: 'Ujian ini sudah selesai. Nilai yang tersimpan tidak dapat diubah.',
+        final_score: Number(completed.score || 0),
+        status_bayes: completed.status_bayes
+      });
+    }
 
     let bayesStatus = 'Sedang TKA';
     if (userId) {
@@ -1210,6 +1298,31 @@ app.get('/api/admin/users', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching users:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.get('/api/admin/results', async (req, res) => {
+  try {
+    const [rows] = await db.query(`
+      SELECT
+        se.id, se.user_id, se.exam_id, se.status, se.status_bayes, se.finished_at,
+        COALESCE(se.score, se.skor_akhir, 0) AS score,
+        COALESCE(se.duration, 0) AS duration,
+        u.nama, u.asal_sekolah,
+        COALESCE(NULLIF(u.tingkat_kelas, ''), u.kelas_id) AS kelas,
+        e.judul_ujian, e.jenjang
+      FROM student_exams se
+      LEFT JOIN users u ON u.id = se.user_id
+      LEFT JOIN exams e ON e.id = LOWER(TRIM(se.exam_id))
+      ORDER BY se.id DESC
+    `);
+    return res.json({
+      success: true,
+      results: rows.map((row) => ({ ...row, score: Number(row.score) }))
+    });
+  } catch (error) {
+    console.error('Error fetching results:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 });

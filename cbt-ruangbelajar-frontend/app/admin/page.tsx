@@ -132,6 +132,12 @@ export default function AdminExamCardsPage() {
               ↻ Refresh
             </button>
             <Link
+              href="/admin/results"
+              className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-xl text-sm font-bold transition shadow-sm"
+            >
+              📊 Hasil Ujian
+            </Link>
+            <Link
               href="/admin/users"
               className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-xl text-sm font-bold transition shadow-sm"
             >

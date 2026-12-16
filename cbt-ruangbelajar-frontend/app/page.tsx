@@ -13,6 +13,7 @@ const API_BASE_URL = (
 interface ApiResponse<T = unknown> {
   success?: boolean;
   message?: string;
+  already_registered?: boolean;
   data?: T;
 }
 
@@ -77,6 +78,15 @@ function LoginPageContent() {
         return;
       }
 
+      // Sudah punya token: siswa memasukkan token lamanya, tidak dibuatkan baru.
+      if (data.already_registered) {
+        setStudentId(null);
+        setGeneratedPasscode('');
+        setInputPasscode('');
+        setStep(2);
+        return;
+      }
+
       const passcode = data.data?.passcode ?? '';
       const newId = data.data?.id ?? null;
       if (!passcode || newId === null) {
@@ -108,6 +118,9 @@ function LoginPageContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           user_id: studentId,
+          nama: nama.trim(),
+          sekolah: sekolah.trim(),
+          tingkat_kelas: kelasId,
           passcode: normalizedPasscode,
         }),
       });
@@ -218,20 +231,30 @@ function LoginPageContent() {
         {step === 2 && (
           <form onSubmit={handleVerifyAndLogin} className="space-y-5">
             <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-center">
-              <span className="text-xs text-amber-800 font-bold block mb-1">
-                PASSCODE / TOKEN AKSES ANDA:
-              </span>
-              <div className="text-3xl font-black text-amber-900 tracking-wider my-2 font-mono select-all">
-                {generatedPasscode}
-              </div>
-              <p className="text-[11px] text-amber-700">
-                Catat/salin passcode acak di atas untuk masuk ke dalam sesi pengerjaan ujian.
-              </p>
+              {generatedPasscode ? (
+                <>
+                  <span className="text-xs text-amber-800 font-bold block mb-1">
+                    PASSCODE / TOKEN AKSES ANDA:
+                  </span>
+                  <div className="text-3xl font-black text-amber-900 tracking-wider my-2 font-mono select-all">
+                    {generatedPasscode}
+                  </div>
+                  <p className="text-[11px] text-amber-700">
+                    Catat token ini. Setiap siswa hanya mendapat 1 token, dan
+                    token ini diperlukan jika Anda harus masuk lagi.
+                  </p>
+                </>
+              ) : (
+                <p className="text-xs text-amber-800 font-semibold">
+                  Anda sudah terdaftar. Masukkan token yang sudah Anda terima.
+                  Jika lupa, tanyakan ke admin.
+                </p>
+              )}
             </div>
 
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase mb-1 text-center">
-                Masukkan Passcode Di Atas
+                Masukkan Token
               </label>
               <input
                 type="text"

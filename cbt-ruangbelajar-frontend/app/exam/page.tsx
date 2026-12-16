@@ -36,13 +36,13 @@ function ExamContent() {
 
   const examId =
     searchParams.get('exam_id') || searchParams.get('examId') || 'sd_bindo';
-  const urlStudentExamId = searchParams.get('studentExamId');
   const [showDiscussionModal, setShowDiscussionModal] = useState(false);
 
   const [currentUserId, setCurrentUserId] = useState<string>('guest');
-  const [studentExamId, setStudentExamId] = useState<string>(
-    urlStudentExamId || ''
-  );
+  const [studentExamId, setStudentExamId] = useState<string>('');
+  const [startError, setStartError] = useState('');
+  const [submitError, setSubmitError] = useState('');
+  const [completedScore, setCompletedScore] = useState<number | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
 
   const [isExamStarted, setIsExamStarted] = useState(false);
@@ -109,11 +109,13 @@ function ExamContent() {
       } else {
         const fallbackId = localStorage.getItem('user_id') || 'guest';
         setCurrentUserId(fallbackId);
+        // Ujian hanya bisa diakses setelah masuk dengan token.
+        if (fallbackId === 'guest') router.replace('/');
       }
     } catch {
-      setCurrentUserId('guest');
+      router.replace('/');
     }
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     setIsExamFinished(false);
@@ -125,37 +127,29 @@ function ExamContent() {
       hasCalculated: false,
     });
 
-    if (urlStudentExamId) {
-      setStudentExamId(urlStudentExamId);
-      setIsInitializing(false);
-      return;
-    }
-
-    if (currentUserId === 'guest') {
-      setStudentExamId('guest');
-      setIsInitializing(false);
-      return;
-    }
+    if (currentUserId === 'guest') return;
 
     callExamLifecycleApi('start', {
       user_id: Number(currentUserId) || currentUserId,
       exam_id: examId,
     })
       .then((data) => {
-        if (data.student_exam_id) {
+        if (data.is_completed) {
+          setCompletedScore(Number(data.final_score) || 0);
+        } else if (data.student_exam_id) {
           setStudentExamId(String(data.student_exam_id));
         } else {
-          setStudentExamId(`session_${currentUserId}_${examId}`);
+          setStartError(data.message || 'Sesi ujian tidak dapat dibuat.');
         }
       })
       .catch((err) => {
         console.error('Gagal memulai sesi ujian:', err);
-        setStudentExamId(`session_${currentUserId}_${examId}`);
+        setStartError('Tidak dapat terhubung ke server.');
       })
       .finally(() => {
         setIsInitializing(false);
       });
-  }, [currentUserId, examId, urlStudentExamId]);
+  }, [currentUserId, examId]);
 
   const activeSessionId = studentExamId || 'pending';
   const timerKey = `cbt_timer_${currentUserId}_${examId}_${activeSessionId}`;
@@ -207,9 +201,8 @@ function ExamContent() {
       });
   }, [examId]);
 
-  // User sudah login tetapi ID sesi dari server belum diterima.
-  const isSessionPending =
-    !studentExamId || (currentUserId !== 'guest' && studentExamId === 'guest');
+  // ID sesi dari server belum diterima.
+  const isSessionPending = !studentExamId;
 
   useEffect(() => {
     if (isInitializing || isSessionPending) return;
@@ -239,6 +232,7 @@ function ExamContent() {
   };
 
   const updateAnswer = (questionId: number, answerValue: any) => {
+    if (isExamFinished || isSubmitting || timeLeft <= 0) return;
     const updatedAnswers = { ...answers, [questionId]: answerValue };
     setAnswers(updatedAnswers);
     if (currentUserId !== 'guest') {
@@ -468,51 +462,43 @@ function ExamContent() {
   const handleFinishExam = async () => {
     if (isSubmitting || isExamFinished) return;
     setIsSubmitting(true);
+    setSubmitError('');
 
     try {
       const calculatedScore = computeTotalScoreFromAnswers(answers);
       const totalTimeSpent = 90 * 60 - timeLeft;
-      const numericSessionId = Number(studentExamId);
 
-      if (currentUserId !== 'guest' && numericSessionId) {
-        await callExamLifecycleApi('finish', {
-          student_exam_id: numericSessionId,
-          final_score: calculatedScore,
-          duration: totalTimeSpent > 0 ? totalTimeSpent : 0,
-          answers: answers,
-        });
+      const data = await callExamLifecycleApi('finish', {
+        student_exam_id: Number(studentExamId),
+        final_score: calculatedScore,
+        duration: totalTimeSpent > 0 ? totalTimeSpent : 0,
+        answers: answers,
+      });
+
+      // Kunci jawaban baru ditampilkan setelah nilai benar-benar tersimpan.
+      if (!data.success && !data.is_completed) {
+        throw new Error(data.message || 'Respons server tidak valid');
       }
 
-      setIsExamFinished(true);
-      localStorage.setItem(scoreKey, String(calculatedScore));
+      // Jika ujian sudah pernah selesai, nilai pertama di server yang berlaku.
+      const finalScore = data.is_completed
+        ? Number(data.final_score) || 0
+        : calculatedScore;
 
-      setExamResultData({
-        score: calculatedScore,
-        status:
-          calculatedScore >= 80
-            ? 'Tinggi'
-            : calculatedScore >= 60
-              ? 'Sedang'
-              : 'Rendah',
-        hasCalculated: true,
-      });
-      setIsResultModalOpen(true);
-    } catch (error: any) {
-      console.error('Error saat menyelesaikan ujian:', error);
-      const fallbackScore = computeTotalScoreFromAnswers(answers);
       setIsExamFinished(true);
-      localStorage.setItem(scoreKey, String(fallbackScore));
+      localStorage.setItem(scoreKey, String(finalScore));
       setExamResultData({
-        score: fallbackScore,
+        score: finalScore,
         status:
-          fallbackScore >= 80
-            ? 'Tinggi'
-            : fallbackScore >= 60
-              ? 'Sedang'
-              : 'Rendah',
+          finalScore >= 80 ? 'Tinggi' : finalScore >= 60 ? 'Sedang' : 'Rendah',
         hasCalculated: true,
       });
       setIsResultModalOpen(true);
+    } catch (error) {
+      console.error('Error saat menyelesaikan ujian:', error);
+      setSubmitError(
+        'Hasil ujian belum tersimpan. Periksa koneksi internet, lalu kirim ulang. Jawaban Anda masih aman di perangkat ini.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -565,6 +551,45 @@ function ExamContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isExamStarted, isExamFinished, timeLeft, questions]);
 
+  if (completedScore !== null || startError) {
+    return (
+      <div className="min-h-screen bg-[#eaf7f7] flex flex-col items-center justify-center p-6 text-center font-sans">
+        <div className="max-w-md w-full bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
+          <h1 className="text-xl font-extrabold text-[#2a3038] mb-2">
+            {startError ? 'Ujian Belum Bisa Dibuka' : 'Ujian Sudah Selesai'}
+          </h1>
+          <p className="text-sm text-slate-600 mb-6">
+            {startError ||
+              'Setiap ujian hanya dapat dikerjakan 1 kali. Nilai Anda sudah tersimpan dan tidak dapat diubah.'}
+          </p>
+          {completedScore !== null && (
+            <p className="text-5xl font-extrabold text-[#327ca6] mb-6">
+              {completedScore}
+            </p>
+          )}
+          <div className="flex gap-3">
+            {startError && (
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="flex-1 py-3 bg-[#40b159] text-white font-bold rounded-full cursor-pointer"
+              >
+                Coba Lagi
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => router.push('/dashboard')}
+              className="flex-1 py-3 text-[#40b159] border-2 border-[#40b159] font-bold rounded-full cursor-pointer"
+            >
+              Kembali ke Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (loading || isInitializing || isSessionPending) {
     return (
       <div className="min-h-screen bg-[#eaf7f7] flex items-center justify-center">
@@ -595,6 +620,10 @@ function ExamContent() {
             </li>
             <li>
               Kunci jawaban dan pembahasan muncul setelah Anda mengakhiri ujian.
+            </li>
+            <li>
+              Ujian hanya dapat dikerjakan <b>1 kali</b>. Setelah selesai, nilai
+              tidak dapat diubah.
             </li>
           </ol>
         </div>
@@ -732,6 +761,22 @@ function ExamContent() {
           )}
         </div>
       </header>
+
+      {submitError && (
+        <div className="w-full max-w-5xl mx-auto px-4 mt-3">
+          <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl text-sm text-rose-700 font-semibold flex flex-wrap items-center justify-between gap-3">
+            <span>{submitError}</span>
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={handleFinishExam}
+              className="bg-rose-600 text-white px-4 py-2 rounded-full font-bold disabled:opacity-50 cursor-pointer"
+            >
+              Kirim Ulang
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="w-full max-w-5xl mx-auto px-4 my-3">
         <div className="h-1.5 w-full bg-slate-200 rounded-full overflow-hidden flex">
@@ -1271,7 +1316,8 @@ function ExamContent() {
           <div className="bg-white rounded-2xl p-6 text-center max-w-md w-full">
             <h3 className="text-xl font-medium mb-4">Peringatan</h3>
             <p className="text-gray-500 mb-6">
-              Apakah Anda ingin mengakhiri Ujian ini?
+              Apakah Anda ingin mengakhiri Ujian ini? Ujian tidak dapat
+              dikerjakan lagi setelah diakhiri.
             </p>
             <button
               onClick={() => {
