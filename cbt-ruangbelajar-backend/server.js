@@ -215,6 +215,7 @@ async function initializeDatabase() {
         opsi_c_img LONGTEXT,
         opsi_d_img LONGTEXT,
         kunci_jawaban VARCHAR(100),
+        kelompok_bacaan VARCHAR(100) NULL,
         INDEX idx_questions_exam (exam_id)
       )
     `);
@@ -225,6 +226,9 @@ async function initializeDatabase() {
     await ensureColumnExists('questions', 'opsi_b_img', 'LONGTEXT NULL AFTER opsi_a_img');
     await ensureColumnExists('questions', 'opsi_c_img', 'LONGTEXT NULL AFTER opsi_b_img');
     await ensureColumnExists('questions', 'opsi_d_img', 'LONGTEXT NULL AFTER opsi_c_img');
+
+    // Soal dengan nama kelompok yang sama tidak dipisah saat ujian diacak
+    await ensureColumnExists('questions', 'kelompok_bacaan', 'VARCHAR(100) NULL');
 
     await ensureColumnType('questions', 'image_url', 'LONGTEXT');
     await ensureColumnType('questions', 'opsi_a_img', 'LONGTEXT');
@@ -446,7 +450,8 @@ function normalizeQuestionPayload(body) {
     opsi_c_img,
     opsi_d_img,
     kunci_jawaban,
-    jawaban_benar
+    jawaban_benar,
+    kelompok_bacaan
   } = body;
 
   const rawKunci = kunci_jawaban ?? jawaban_benar ?? '';
@@ -476,7 +481,9 @@ function normalizeQuestionPayload(body) {
     optBImg: opsi_b_img || null,
     optCImg: opsi_c_img || null,
     optDImg: opsi_d_img || null,
-    formattedKunci
+    formattedKunci,
+    // null = tidak dikirim (nilai lama dipertahankan saat update), '' = dikosongkan
+    kelompokBacaan: kelompok_bacaan == null ? null : String(kelompok_bacaan).trim().slice(0, 100)
   };
 }
 
@@ -638,8 +645,8 @@ app.post('/api/admin/questions', async (req, res) => {
 
     const query = `
       INSERT INTO questions
-      (exam_id, tipe_soal, soal, image_url, teks_sesudah_gambar, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, opsi_a_img, opsi_b_img, opsi_c_img, opsi_d_img, kunci_jawaban)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (exam_id, tipe_soal, soal, image_url, teks_sesudah_gambar, opsi_a, opsi_b, opsi_c, opsi_d, opsi_e, opsi_a_img, opsi_b_img, opsi_c_img, opsi_d_img, kunci_jawaban, kelompok_bacaan)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `;
 
     const [result] = await db.query(query, [
@@ -657,7 +664,8 @@ app.post('/api/admin/questions', async (req, res) => {
       q.optBImg,
       q.optCImg,
       q.optDImg,
-      q.formattedKunci
+      q.formattedKunci,
+      q.kelompokBacaan
     ]);
 
     const [createdRows] = await db.query('SELECT * FROM questions WHERE id = ?', [result.insertId]);
@@ -685,7 +693,7 @@ app.put('/api/admin/questions/:id', async (req, res) => {
         exam_id = ?, tipe_soal = ?, soal = ?, image_url = ?, teks_sesudah_gambar = ?,
         opsi_a = ?, opsi_b = ?, opsi_c = ?, opsi_d = ?, opsi_e = ?,
         opsi_a_img = ?, opsi_b_img = ?, opsi_c_img = ?, opsi_d_img = ?,
-        kunci_jawaban = ?
+        kunci_jawaban = ?, kelompok_bacaan = COALESCE(?, kelompok_bacaan)
       WHERE id = ?
     `;
 
@@ -705,6 +713,7 @@ app.put('/api/admin/questions/:id', async (req, res) => {
       q.optCImg,
       q.optDImg,
       q.formattedKunci,
+      q.kelompokBacaan,
       id
     ]);
 

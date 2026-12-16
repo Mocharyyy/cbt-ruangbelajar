@@ -24,6 +24,7 @@ interface QuestionFormState {
   opsi_d_text: string;
   opsi_d_img: string;
   kunci_jawaban: string;
+  kelompok_bacaan: string;
 }
 
 const DEFAULT_TF_KEY = 'B,B,B,B';
@@ -83,13 +84,38 @@ function AddEditQuestionContent() {
     opsi_d_text: '',
     opsi_d_img: '',
     kunci_jawaban: 'A',
+    kelompok_bacaan: '',
   });
+  const [groupNames, setGroupNames] = useState<string[]>([]);
 
   const [loading, setLoading] = useState(false);
   const [isFetching, setIsFetching] = useState(false);
 
   useEffect(() => {
     setFormData((prev) => ({ ...prev, exam_id: examId }));
+  }, [examId]);
+
+  // Nama kelompok yang sudah dipakai di paket ini, sebagai saran isian.
+  useEffect(() => {
+    let active = true;
+    fetch(
+      `${API_BASE_URL}/api/questions?exam_id=${encodeURIComponent(examId)}`,
+      { cache: 'no-store' }
+    )
+      .then((res) => res.json())
+      .then((data) => {
+        if (!active || !Array.isArray(data.data)) return;
+        const names = data.data
+          .map((q: { kelompok_bacaan?: string | null }) =>
+            String(q.kelompok_bacaan ?? '').trim()
+          )
+          .filter(Boolean) as string[];
+        setGroupNames(Array.from(new Set(names)));
+      })
+      .catch((err) => console.error('Gagal memuat kelompok bacaan:', err));
+    return () => {
+      active = false;
+    };
   }, [examId]);
 
   useEffect(() => {
@@ -137,6 +163,7 @@ function AddEditQuestionContent() {
             kunci_jawaban:
               q.kunci_jawaban ||
               (loadedType === 'true_false' ? DEFAULT_TF_KEY : 'A'),
+            kelompok_bacaan: q.kelompok_bacaan || '',
           });
         }
       })
@@ -333,6 +360,38 @@ function AddEditQuestionContent() {
                   Tabel Benar / Salah (True / False)
                 </option>
               </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="kelompok_bacaan"
+                className="block text-xs font-bold text-slate-700 uppercase mb-1"
+              >
+                Kelompok Bacaan (Opsional)
+              </label>
+              <p className="text-[11px] text-gray-400 mb-2">
+                Soal dengan nama kelompok yang sama selalu berurutan saat ujian
+                diacak. Isi nama yang sama di semua soal yang memakai satu
+                bacaan. Jika kosong: soal Bahasa Indonesia tanpa gambar ikut
+                bacaan soal sebelumnya, soal lainnya berdiri sendiri.
+              </p>
+              <input
+                id="kelompok_bacaan"
+                type="text"
+                list="daftar-kelompok-bacaan"
+                maxLength={100}
+                value={formData.kelompok_bacaan}
+                onChange={(e) =>
+                  setFormData({ ...formData, kelompok_bacaan: e.target.value })
+                }
+                className="w-full px-4 py-2.5 border rounded-xl focus:ring-2 focus:ring-blue-600 focus:outline-none text-sm"
+                placeholder="Contoh: Bank Sampah"
+              />
+              <datalist id="daftar-kelompok-bacaan">
+                {groupNames.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
             </div>
 
             <div>

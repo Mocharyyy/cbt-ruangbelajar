@@ -6,6 +6,7 @@ export const fetchCache = 'force-no-store';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { groupQuestions } from '../../lib/questionGroups';
 
 interface Question {
   id: number | string;
@@ -31,6 +32,7 @@ interface Question {
   opsi_d_text?: string;
   opsi_d_img?: string;
   kunci_jawaban: unknown;
+  kelompok_bacaan?: string | null;
 }
 
 interface ExamItem {
@@ -251,6 +253,18 @@ function AdminQuestionsContent() {
     ? `/admin/add-question?exam_id=${encodeURIComponent(id)}`
     : '/admin/add-question';
 
+  // Label kelompok yang sama dengan yang dipakai saat ujian diacak.
+  const groupLabels = new Map<Question, string>();
+  groupQuestions(questions)
+    .filter((group) => group.length > 1)
+    .forEach((group, idx) => {
+      const name =
+        String(group[0].kelompok_bacaan ?? '').trim() || `${idx + 1} (otomatis)`;
+      group.forEach((q) =>
+        groupLabels.set(q, `Bacaan: ${name} · ${group.length} soal`)
+      );
+    });
+
   return (
     <div className="min-h-screen bg-slate-50 p-6 md:p-10 font-sans">
       <div className="max-w-5xl mx-auto">
@@ -334,6 +348,11 @@ function AdminQuestionsContent() {
                       <span className="text-xs text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded font-semibold">
                         Kunci: {formatAnswerKey(q.kunci_jawaban)}
                       </span>
+                      {groupLabels.has(q) && (
+                        <span className="text-xs text-amber-800 bg-amber-50 px-2.5 py-0.5 rounded font-semibold">
+                          {groupLabels.get(q)}
+                        </span>
+                      )}
                     </div>
 
                     {mainText ? (

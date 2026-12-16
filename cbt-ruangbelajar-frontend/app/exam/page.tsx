@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState, Suspense, useCallback } from 'react';
+import { useEffect, useMemo, useState, Suspense, useCallback } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
+import { getShuffledGroups } from '../lib/questionGroups';
 
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
@@ -21,46 +22,12 @@ function resolveAssetUrl(url: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
-/**
- * Fisher-Yates shuffle (versi Durstenfeld), O(n).
- * Setiap permutasi punya peluang yang sama. Array asli tidak diubah.
- */
-function fisherYatesShuffle<T>(items: readonly T[]): T[] {
-  const result = [...items];
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [result[i], result[j]] = [result[j], result[i]];
-  }
-  return result;
-}
-
-/**
- * Mengacak soal sekali per sesi. Urutan ID disimpan di localStorage supaya
- * nomor soal tidak berubah ketika halaman di-refresh.
- */
-function getShuffledQuestions(questions: any[], orderKey: string): any[] {
-  if (questions.length === 0) return [];
-
-  let savedIds: string[] = [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(orderKey) || '[]');
-    if (Array.isArray(parsed)) savedIds = parsed.map(String);
-  } catch {}
-
-  const byId = new Map(questions.map((q) => [String(q.id), q]));
-  const isSavedOrderValid =
-    savedIds.length === questions.length &&
-    new Set(savedIds).size === savedIds.length &&
-    savedIds.every((id) => byId.has(id));
-
-  if (isSavedOrderValid) return savedIds.map((id) => byId.get(id));
-
-  // Belum ada urutan, atau admin menambah/menghapus soal: acak ulang.
-  const shuffled = fisherYatesShuffle(questions);
-  try {
-    localStorage.setItem(orderKey, JSON.stringify(shuffled.map((q) => q.id)));
-  } catch {}
-  return shuffled;
+/** Opsi/pernyataan yang benar-benar diisi admin (teks atau gambar). */
+function isOptionFilled(q: any, label: string): boolean {
+  const opt = label.trim().toLowerCase();
+  return [q[`opsi_${opt}`], q[`opsi_${opt}_img`]].some(
+    (v) => v && String(v).trim() !== ''
+  );
 }
 
 function ExamContent() {
@@ -85,9 +52,10 @@ function ExamContent() {
 
   const [isExamFinished, setIsExamFinished] = useState(false);
 
-  // Soal sesuai urutan dari API; `questions` adalah versi yang sudah diacak.
+  // Soal sesuai urutan dari API; `questionGroups` sudah diacak per kelompok.
   const [rawQuestions, setRawQuestions] = useState<any[]>([]);
-  const [questions, setQuestions] = useState<any[]>([]);
+  const [questionGroups, setQuestionGroups] = useState<any[][]>([]);
+  const questions = useMemo(() => questionGroups.flat(), [questionGroups]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<{ [key: number]: any }>({});
   const [timeLeft, setTimeLeft] = useState(90 * 60);
@@ -243,7 +211,7 @@ function ExamContent() {
 
   useEffect(() => {
     if (isInitializing || isSessionPending) return;
-    setQuestions(getShuffledQuestions(rawQuestions, orderKey));
+    setQuestionGroups(getShuffledGroups(rawQuestions, orderKey));
   }, [rawQuestions, isInitializing, isSessionPending, orderKey]);
 
   const formatTime = (seconds: number) => {
@@ -371,7 +339,9 @@ function ExamContent() {
         !Array.isArray(userAns)
           ? userAns
           : {};
-      const keyKeys = Object.keys(keyObj);
+      // Form admin selalu menyimpan 4 kunci; baris yang pernyataannya kosong
+      // tidak tampil ke siswa, jadi tidak ikut dinilai.
+      const keyKeys = Object.keys(keyObj).filter((k) => isOptionFilled(q, k));
 
       if (keyKeys.length === 0) return 0;
 
@@ -429,6 +399,21 @@ function ExamContent() {
             .join(', ');
         }
       } catch {}
+      const tipe = (q.tipe_soal || '').toLowerCase();
+      if (tipe === 'true_false' || tipe === 'tf' || tipe === 'kategori') {
+        return key
+          .split(',')
+          .map((v: string, idx: number) => ({
+            label: String.fromCharCode(65 + idx),
+            isTrue: ['B', 'BENAR', 'TRUE'].includes(v.trim().toUpperCase()),
+          }))
+          .filter(({ label }: { label: string }) => isOptionFilled(q, label))
+          .map(
+            ({ label, isTrue }: { label: string; isTrue: boolean }) =>
+              `${label}: ${isTrue ? 'Benar' : 'Salah'}`
+          )
+          .join(', ');
+      }
       return key;
     }
     if (Array.isArray(key)) return key.join(', ');
@@ -613,6 +598,10 @@ function ExamContent() {
   const currentQ = questions[currentIndex];
   const currentAns = answers[currentQ.id];
 
+  const currentGroup =
+    questionGroups.find((group) => group.includes(currentQ)) || [];
+  const groupStartIndex = questions.indexOf(currentGroup[0]);
+
   const tipeSoal = (currentQ.tipe_soal || 'single').toLowerCase();
   const questionText = currentQ.soal || '';
 
@@ -750,6 +739,24 @@ function ExamContent() {
                 >
                   Lihat Hasil &amp; Pembahasan
                 </button>
+              </div>
+            )}
+
+            {currentGroup.length > 1 && (
+              <div className="mb-4 px-4 py-2.5 bg-sky-50 border border-sky-200 rounded-xl text-sm text-sky-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  Bacaan untuk soal nomor {groupStartIndex + 1}–
+                  {groupStartIndex + currentGroup.length}
+                </span>
+                {currentIndex !== groupStartIndex && (
+                  <button
+                    type="button"
+                    onClick={() => setCurrentIndex(groupStartIndex)}
+                    className="font-bold underline cursor-pointer"
+                  >
+                    Lihat bacaan (soal nomor {groupStartIndex + 1})
+                  </button>
+                )}
               </div>
             )}
 
