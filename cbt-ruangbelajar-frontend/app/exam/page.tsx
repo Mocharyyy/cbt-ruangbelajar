@@ -21,6 +21,48 @@ function resolveAssetUrl(url: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
+/**
+ * Fisher-Yates shuffle (versi Durstenfeld), O(n).
+ * Setiap permutasi punya peluang yang sama. Array asli tidak diubah.
+ */
+function fisherYatesShuffle<T>(items: readonly T[]): T[] {
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
+/**
+ * Mengacak soal sekali per sesi. Urutan ID disimpan di localStorage supaya
+ * nomor soal tidak berubah ketika halaman di-refresh.
+ */
+function getShuffledQuestions(questions: any[], orderKey: string): any[] {
+  if (questions.length === 0) return [];
+
+  let savedIds: string[] = [];
+  try {
+    const parsed = JSON.parse(localStorage.getItem(orderKey) || '[]');
+    if (Array.isArray(parsed)) savedIds = parsed.map(String);
+  } catch {}
+
+  const byId = new Map(questions.map((q) => [String(q.id), q]));
+  const isSavedOrderValid =
+    savedIds.length === questions.length &&
+    new Set(savedIds).size === savedIds.length &&
+    savedIds.every((id) => byId.has(id));
+
+  if (isSavedOrderValid) return savedIds.map((id) => byId.get(id));
+
+  // Belum ada urutan, atau admin menambah/menghapus soal: acak ulang.
+  const shuffled = fisherYatesShuffle(questions);
+  try {
+    localStorage.setItem(orderKey, JSON.stringify(shuffled.map((q) => q.id)));
+  } catch {}
+  return shuffled;
+}
+
 function ExamContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -43,6 +85,8 @@ function ExamContent() {
 
   const [isExamFinished, setIsExamFinished] = useState(false);
 
+  // Soal sesuai urutan dari API; `questions` adalah versi yang sudah diacak.
+  const [rawQuestions, setRawQuestions] = useState<any[]>([]);
   const [questions, setQuestions] = useState<any[]>([]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<{ [key: number]: any }>({});
@@ -146,6 +190,7 @@ function ExamContent() {
 
   const activeSessionId = studentExamId || 'pending';
   const timerKey = `cbt_timer_${currentUserId}_${examId}_${activeSessionId}`;
+  const orderKey = `cbt_order_${currentUserId}_${examId}_${activeSessionId}`;
   const scoreKey = `cbt_score_${currentUserId}_${examId}_${activeSessionId}`;
 
   useEffect(() => {
@@ -174,23 +219,32 @@ function ExamContent() {
       .then((res) => res.json())
       .then((data) => {
         if (data.success && Array.isArray(data.data)) {
-          setQuestions(data.data);
+          setRawQuestions(data.data);
         } else if (data.success && Array.isArray(data.questions)) {
-          setQuestions(data.questions);
+          setRawQuestions(data.questions);
         } else if (Array.isArray(data)) {
-          setQuestions(data);
+          setRawQuestions(data);
         } else {
-          setQuestions([]);
+          setRawQuestions([]);
         }
       })
       .catch((err) => {
         console.error('Error fetching exam questions:', err);
-        setQuestions([]);
+        setRawQuestions([]);
       })
       .finally(() => {
         setLoading(false);
       });
   }, [examId]);
+
+  // User sudah login tetapi ID sesi dari server belum diterima.
+  const isSessionPending =
+    !studentExamId || (currentUserId !== 'guest' && studentExamId === 'guest');
+
+  useEffect(() => {
+    if (isInitializing || isSessionPending) return;
+    setQuestions(getShuffledQuestions(rawQuestions, orderKey));
+  }, [rawQuestions, isInitializing, isSessionPending, orderKey]);
 
   const formatTime = (seconds: number) => {
     const h = Math.floor(seconds / 3600)
@@ -487,7 +541,7 @@ function ExamContent() {
     timerKey,
   ]);
 
-  if (loading || isInitializing) {
+  if (loading || isInitializing || isSessionPending) {
     return (
       <div className="min-h-screen bg-[#eaf7f7] flex items-center justify-center">
         <p className="font-bold text-[#40b159] animate-pulse text-lg">
