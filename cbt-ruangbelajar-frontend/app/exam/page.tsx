@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, Suspense, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { getShuffledGroups } from '../lib/questionGroups';
 
@@ -66,11 +66,9 @@ function ExamContent() {
   const [examResultData, setExamResultData] = useState<{
     score: number;
     status: string;
-    hasCalculated: boolean;
   }>({
     score: 0,
     status: 'Rendah',
-    hasCalculated: false,
   });
 
   const callExamLifecycleApi = async (
@@ -124,7 +122,6 @@ function ExamContent() {
     setExamResultData({
       score: 0,
       status: 'Rendah',
-      hasCalculated: false,
     });
 
     if (currentUserId === 'guest') return;
@@ -259,149 +256,8 @@ function ExamContent() {
     }
   };
 
-  const getQuestionScoreRatio = useCallback((q: any, userAns: any) => {
-    if (userAns === undefined || userAns === null) return 0;
-    let key = q.kunci_jawaban;
-    if (key === undefined || key === null) return 0;
-
-    const tipe = (q.tipe_soal || 'single').toLowerCase();
-
-    if (
-      tipe === 'single' ||
-      tipe === 'single_choice' ||
-      tipe === 'pilihan_ganda'
-    ) {
-      if (typeof key === 'string') {
-        try {
-          const parsed = JSON.parse(key);
-          if (typeof parsed === 'string') key = parsed;
-        } catch {}
-      }
-      return String(userAns).trim().toUpperCase() ===
-        String(key).trim().toUpperCase()
-        ? 1
-        : 0;
-    }
-
-    if (tipe === 'multiple' || tipe === 'multiple_choice') {
-      let keyArr: string[] = [];
-      if (Array.isArray(key)) {
-        keyArr = key.map((k: any) => String(k).trim().toUpperCase());
-      } else if (typeof key === 'string') {
-        try {
-          const parsed = JSON.parse(key);
-          keyArr = Array.isArray(parsed)
-            ? parsed.map((k: any) => String(k).trim().toUpperCase())
-            : key.split(',').map((k: any) => k.trim().toUpperCase());
-        } catch {
-          keyArr = key.split(',').map((k: any) => k.trim().toUpperCase());
-        }
-      }
-
-      const userArr = Array.isArray(userAns)
-        ? userAns.map((u: any) => String(u).trim().toUpperCase())
-        : [];
-
-      if (keyArr.length === 0) return 0;
-
-      let correctMatches = 0;
-      let falseSelections = 0;
-
-      userArr.forEach((u) => {
-        if (keyArr.includes(u)) correctMatches++;
-        else falseSelections++;
-      });
-
-      const score = (correctMatches - falseSelections) / keyArr.length;
-      return score > 0 ? score : 0;
-    }
-
-    if (tipe === 'true_false' || tipe === 'tf' || tipe === 'kategori') {
-      const keyObj: { [key: string]: boolean } = {};
-      if (typeof key === 'object' && key !== null && !Array.isArray(key)) {
-        Object.keys(key).forEach((k) => {
-          const val = key[k];
-          keyObj[k.trim().toUpperCase()] =
-            typeof val === 'boolean'
-              ? val
-              : String(val).toUpperCase() === 'B' ||
-                String(val).toUpperCase() === 'BENAR' ||
-                String(val) === 'true';
-        });
-      } else if (typeof key === 'string') {
-        try {
-          const parsed = JSON.parse(key);
-          if (typeof parsed === 'object' && parsed !== null) {
-            Object.keys(parsed).forEach((k) => {
-              const val = parsed[k];
-              keyObj[k.trim().toUpperCase()] =
-                typeof val === 'boolean'
-                  ? val
-                  : String(val).toUpperCase() === 'B' ||
-                    String(val).toUpperCase() === 'BENAR' ||
-                    String(val) === 'true';
-            });
-          }
-        } catch {
-          const parts = key.split(',').map((v) => v.trim().toUpperCase());
-          parts.forEach((p, idx) => {
-            const labelChar = String.fromCharCode(65 + idx);
-            keyObj[labelChar] = p === 'B' || p === 'BENAR' || p === 'TRUE';
-          });
-        }
-      }
-
-      const userObj =
-        typeof userAns === 'object' &&
-        userAns !== null &&
-        !Array.isArray(userAns)
-          ? userAns
-          : {};
-      // Form admin selalu menyimpan 4 kunci; baris yang pernyataannya kosong
-      // tidak tampil ke siswa, jadi tidak ikut dinilai.
-      const keyKeys = Object.keys(keyObj).filter((k) => isOptionFilled(q, k));
-
-      if (keyKeys.length === 0) return 0;
-
-      let correctRows = 0;
-      for (const k of keyKeys) {
-        let matchedUserVal: boolean | undefined = undefined;
-        for (const uk of Object.keys(userObj)) {
-          if (uk.trim().toUpperCase() === k) {
-            matchedUserVal = Boolean(userObj[uk]);
-            break;
-          }
-        }
-        if (matchedUserVal !== undefined && matchedUserVal === keyObj[k]) {
-          correctRows++;
-        }
-      }
-
-      return correctRows / keyKeys.length;
-    }
-
-    return String(userAns).trim().toUpperCase() ===
-      String(key).trim().toUpperCase()
-      ? 1
-      : 0;
-  }, []);
-
-  const computeTotalScoreFromAnswers = useCallback(
-    (ansMap: { [key: number]: any }) => {
-      if (questions.length === 0) return 0;
-      let totalEarnedScore = 0;
-      questions.forEach((q: any) => {
-        const userAns = ansMap[q.id];
-        totalEarnedScore += getQuestionScoreRatio(q, userAns);
-      });
-      return Math.round((totalEarnedScore / questions.length) * 100);
-    },
-    [questions, getQuestionScoreRatio]
-  );
-
-  const checkIsCorrect = (q: any, userAns: any) => {
-    return getQuestionScoreRatio(q, userAns) >= 0.99;
-  };
+  // `ratio` dan `kunci_jawaban` dikirim server setelah ujian selesai.
+  const checkIsCorrect = (q: any) => Number(q.ratio) >= 0.99;
 
   const getCorrectKeyString = (q: any) => {
     const key = q.kunci_jawaban;
@@ -444,19 +300,7 @@ function ExamContent() {
   };
 
   const handleOpenResultModal = () => {
-    if (!isExamFinished) return;
-    if (examResultData.hasCalculated) {
-      setIsResultModalOpen(true);
-      return;
-    }
-    const computed = computeTotalScoreFromAnswers(answers);
-    localStorage.setItem(scoreKey, String(computed));
-    setExamResultData({
-      score: computed,
-      status: computed >= 80 ? 'Tinggi' : computed >= 60 ? 'Sedang' : 'Rendah',
-      hasCalculated: true,
-    });
-    setIsResultModalOpen(true);
+    if (isExamFinished) setIsResultModalOpen(true);
   };
 
   const handleFinishExam = async () => {
@@ -465,12 +309,10 @@ function ExamContent() {
     setSubmitError('');
 
     try {
-      const calculatedScore = computeTotalScoreFromAnswers(answers);
       const totalTimeSpent = 90 * 60 - timeLeft;
 
       const data = await callExamLifecycleApi('finish', {
         student_exam_id: Number(studentExamId),
-        final_score: calculatedScore,
         duration: totalTimeSpent > 0 ? totalTimeSpent : 0,
         answers: answers,
       });
@@ -480,10 +322,11 @@ function ExamContent() {
         throw new Error(data.message || 'Respons server tidak valid');
       }
 
-      // Jika ujian sudah pernah selesai, nilai pertama di server yang berlaku.
-      const finalScore = data.is_completed
-        ? Number(data.final_score) || 0
-        : calculatedScore;
+      const finalScore = Number(data.final_score) || 0;
+      const review = data.review || {};
+      setQuestionGroups((groups) =>
+        groups.map((group) => group.map((q) => ({ ...q, ...review[q.id] })))
+      );
 
       setIsExamFinished(true);
       localStorage.setItem(scoreKey, String(finalScore));
@@ -491,7 +334,6 @@ function ExamContent() {
         score: finalScore,
         status:
           finalScore >= 80 ? 'Tinggi' : finalScore >= 60 ? 'Sedang' : 'Rendah',
-        hasCalculated: true,
       });
       setIsResultModalOpen(true);
     } catch (error) {
@@ -716,7 +558,7 @@ function ExamContent() {
   };
 
   const currentQuestionCorrect =
-    isExamFinished && checkIsCorrect(currentQ, currentAns);
+    isExamFinished && checkIsCorrect(currentQ);
 
   return (
     <div className="min-h-screen bg-[#eaf7f7] flex flex-col font-sans">
@@ -1454,8 +1296,7 @@ function ExamContent() {
 
             <div className="grid grid-cols-5 gap-3 max-h-64 overflow-y-auto p-2 mb-6">
               {questions.map((q, idx) => {
-                const userAns = answers[q.id];
-                const isCorrect = checkIsCorrect(q, userAns);
+                const isCorrect = checkIsCorrect(q);
                 const badgeColor = isCorrect
                   ? 'border-emerald-500 text-emerald-600 bg-emerald-50 font-bold'
                   : 'border-rose-500 text-rose-600 bg-rose-50 font-bold';

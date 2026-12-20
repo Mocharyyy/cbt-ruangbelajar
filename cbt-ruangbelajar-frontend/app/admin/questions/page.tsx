@@ -153,8 +153,8 @@ function AdminQuestionsContent() {
       }
 
       const [qRes, eRes] = await Promise.all([
-        fetch(
-          `${API_BASE_URL}/api/questions?exam_id=${encodeURIComponent(targetId)}`,
+        adminFetch(
+          `/api/admin/questions?exam_id=${encodeURIComponent(targetId)}`,
           { cache: 'no-store' }
         ),
         fetch(`${API_BASE_URL}/api/exams`, {
