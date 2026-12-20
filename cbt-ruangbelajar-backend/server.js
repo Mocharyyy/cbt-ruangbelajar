@@ -4,6 +4,7 @@ const mysql = require('mysql2/promise');
 const cors = require('cors');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
+const { loginAdmin, requireAdmin } = require('./admin-auth');
 
 // ==========================================
 // MIDDLEWARE CONFIGURATION
@@ -12,6 +13,10 @@ const app = express();
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 app.use(cors());
+
+// Semua endpoint /api/admin/* wajib login, kecuali login itu sendiri
+app.post('/api/admin/login', loginAdmin);
+app.use('/api/admin', requireAdmin);
 
 // ==========================================
 // KONFIGURASI CLOUDINARY
@@ -789,7 +794,7 @@ app.delete('/api/admin/questions/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/questions', async (req, res) => {
+app.delete('/api/questions', requireAdmin, async (req, res) => {
   const id = req.query.id;
   if (!id) {
     return res.status(400).json({ success: false, message: 'Parameter id wajib diisi' });

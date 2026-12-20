@@ -6,6 +6,7 @@ export const fetchCache = 'force-no-store';
 import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { adminFetch } from '../../lib/adminApi';
 
 type QuestionType = 'single' | 'multiple' | 'true_false';
 
@@ -124,7 +125,7 @@ function AddEditQuestionContent() {
     let active = true;
     setIsFetching(true);
 
-    fetch(`${API_BASE_URL}/api/admin/questions/${encodeURIComponent(editId)}`, {
+    adminFetch(`/api/admin/questions/${encodeURIComponent(editId)}`, {
       cache: 'no-store',
     })
       .then(async (res) => {
@@ -267,11 +268,11 @@ function AddEditQuestionContent() {
       };
 
       const endpoint = editId
-        ? `${API_BASE_URL}/api/admin/questions/${encodeURIComponent(editId)}`
-        : `${API_BASE_URL}/api/admin/questions`;
+        ? `/api/admin/questions/${encodeURIComponent(editId)}`
+        : `/api/admin/questions`;
       const method = editId ? 'PUT' : 'POST';
 
-      const res = await fetch(endpoint, {
+      const res = await adminFetch(endpoint, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(finalPayload),

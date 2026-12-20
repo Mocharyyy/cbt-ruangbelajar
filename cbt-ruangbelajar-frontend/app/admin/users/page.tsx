@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { adminFetch } from '../../lib/adminApi';
 
 interface UserRecord {
   id: number;
@@ -19,10 +20,6 @@ interface UserRecord {
 
 const AUTO_REFRESH_MS = 15000;
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
-).replace(/\/+$/, '');
-
 export default function AdminUsersPage() {
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -31,7 +28,7 @@ export default function AdminUsersPage() {
   const fetchUsers = useCallback(async (silent = false) => {
     try {
       if (!silent) setLoading(true);
-      const res = await fetch(`${API_BASE_URL}/api/admin/users`, {
+      const res = await adminFetch('/api/admin/users', {
         cache: 'no-store',
       });
       const data = await res.json();
@@ -63,7 +60,7 @@ export default function AdminUsersPage() {
     }
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/users/${id}`, {
+      const res = await adminFetch(`/api/admin/users/${id}`, {
         method: 'DELETE',
       });
       const data = await res.json();
@@ -76,7 +73,11 @@ export default function AdminUsersPage() {
       }
     } catch (err) {
       console.error('Error saat hapus:', err);
-      alert('Terjadi kesalahan saat menghapus user.');
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat menghapus user.'
+      );
     }
   };
 

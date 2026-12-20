@@ -6,6 +6,7 @@ export const fetchCache = 'force-no-store';
 import { useState, useEffect, useCallback, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
+import { adminFetch } from '../../lib/adminApi';
 import { groupQuestions } from '../../lib/questionGroups';
 
 interface Question {
@@ -221,8 +222,8 @@ function AdminQuestionsContent() {
 
     setDeletingId(questionId);
     try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/admin/questions/${encodeURIComponent(String(questionId))}`,
+      const res = await adminFetch(
+        `/api/admin/questions/${encodeURIComponent(String(questionId))}`,
         {
           method: 'DELETE',
           cache: 'no-store',
@@ -243,7 +244,11 @@ function AdminQuestionsContent() {
       }
     } catch (err) {
       console.error('Error delete:', err);
-      alert('Terjadi kesalahan saat menghapus soal.');
+      alert(
+        err instanceof Error
+          ? err.message
+          : 'Terjadi kesalahan saat menghapus soal.'
+      );
     } finally {
       setDeletingId(null);
     }

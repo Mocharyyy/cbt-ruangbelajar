@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { adminFetch } from '../../lib/adminApi';
 
 interface ExamResult {
   id: number;
@@ -29,10 +30,6 @@ const COLUMNS = [
   'Status',
 ];
 
-const API_BASE_URL = (
-  process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
-).replace(/\/+$/, '');
-
 function formatDateTime(value?: string | null): string {
   const date = value ? new Date(value) : null;
   if (!date || Number.isNaN(date.getTime())) return '-';
@@ -55,7 +52,7 @@ export default function AdminResultsPage() {
   const fetchResults = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/admin/results`, {
+      const res = await adminFetch('/api/admin/results', {
         cache: 'no-store',
       });
       const data = await res.json();
