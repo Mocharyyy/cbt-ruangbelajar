@@ -5,6 +5,7 @@ const cors = require('cors');
 const multer = require('multer');
 const cloudinary = require('cloudinary').v2;
 const { loginAdmin, requireAdmin } = require('./admin-auth');
+const { answersFromRows, isPlainObject, scoreExam } = require('./scoring');
 
 // ==========================================
 // MIDDLEWARE CONFIGURATION
@@ -832,91 +833,19 @@ app.get('/api/admin/questions', async (req, res) => {
 });
 
 // ==========================================
-// EVALUASI & SUBMIT UJIAN SISWA
-// ==========================================
-
-function evaluateAnswer(studentAnswer, correctAnswer, questionType) {
-  try {
-    let cArr = [];
-    if (typeof correctAnswer === 'string') {
-      cArr = correctAnswer.split(',').map((v) => v.trim().toUpperCase()).filter(Boolean);
-    } else if (Array.isArray(correctAnswer)) {
-      cArr = correctAnswer.map((v) => String(v).trim().toUpperCase()).filter(Boolean);
-    }
-
-    if (cArr.length > 1 || questionType === 'true_false_multi') {
-      let sArr = [];
-      const keys = ['A', 'B', 'C', 'D', 'E'].slice(0, cArr.length);
-
-      if (typeof studentAnswer === 'object' && studentAnswer !== null && !Array.isArray(studentAnswer)) {
-        sArr = keys.map((k) => {
-          const val = studentAnswer[k];
-          return (val === true || val === 'true' || val === 'B' || val === 1) ? 'B' : 'S';
-        });
-      } else if (Array.isArray(studentAnswer)) {
-        sArr = studentAnswer.slice(0, cArr.length).map((v) => (v === true || v === 'B' || v === 'benar') ? 'B' : 'S');
-      } else if (typeof studentAnswer === 'string') {
-        sArr = studentAnswer.split(',').map((v) => v.trim().toUpperCase()).slice(0, cArr.length);
-      }
-
-      if (sArr.length > 0) {
-        if (sArr.length !== cArr.length) return false;
-        return sArr.every((val, idx) => val === cArr[idx]);
-      }
-    }
-  } catch (e) {
-    console.log('Error evaluating true/false sequence:', e.message);
-  }
-
-  return String(studentAnswer ?? '').trim().toLowerCase() === String(correctAnswer ?? '').trim().toLowerCase();
-}
-
-app.post('/api/exam/submit', async (req, res) => {
-  try {
-    const { answers } = req.body;
-    let totalScore = 0;
-    let correctCount = 0;
-    let wrongCount = 0;
-
-    if (!Array.isArray(answers)) {
-      return res.status(400).json({ success: false, message: 'Format jawaban tidak valid' });
-    }
-
-    for (const ans of answers) {
-      const [rows] = await db.query('SELECT kunci_jawaban, tipe_soal FROM questions WHERE id = ?', [ans.question_id]);
-
-      if (rows.length > 0) {
-        const question = rows[0];
-        const isCorrect = evaluateAnswer(
-          ans.user_answer,
-          question.kunci_jawaban,
-          question.tipe_soal
-        );
-
-        if (isCorrect) {
-          correctCount++;
-          totalScore += 2;
-        } else {
-          wrongCount++;
-        }
-      }
-    }
-
-    return res.json({
-      success: true,
-      score: totalScore,
-      correct: correctCount,
-      wrong: wrongCount
-    });
-  } catch (error) {
-    console.error('Error submitting exam:', error);
-    return res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-// ==========================================
 // ENDPOINT SISWA (AMBIL SOAL & UJIAN)
 // ==========================================
+
+// Kunci jawaban tidak boleh sampai ke siswa sebelum ujiannya selesai
+const withoutAnswerKey = ({ kunci_jawaban, ...question }) => question;
+
+const getExamQuestions = async (examId) => {
+  const [rows] = await db.query(
+    'SELECT * FROM questions WHERE LOWER(TRIM(exam_id)) = ? ORDER BY id ASC',
+    [normalizeExamIdValue(examId)]
+  );
+  return rows;
+};
 
 app.get('/api/exams', async (req, res) => {
   try {
@@ -1082,17 +1011,32 @@ app.post('/api/student/answer', async (req, res) => {
 
 app.post('/api/exam/finish', async (req, res) => {
   try {
-    const { student_exam_id, final_score, skor_akhir, duration, answers } = req.body;
-    const rawScore = final_score !== undefined ? final_score : skor_akhir;
-    const scoreVal = rawScore !== undefined ? Number(rawScore) || 0 : 0;
-    const durationVal = duration !== undefined ? Number(duration) || 0 : 0;
-    const answersString = answers ? JSON.stringify(answers) : null;
+    const { student_exam_id, duration } = req.body;
+    const durationVal = Math.max(0, Math.round(Number(duration) || 0));
 
     const [examRow] = await db.query('SELECT user_id, exam_id FROM student_exams WHERE id = ?', [student_exam_id]);
     if (examRow.length === 0) {
       return res.status(404).json({ success: false, message: 'Sesi ujian tidak ditemukan' });
     }
     const userId = examRow[0].user_id;
+
+    const questions = await getExamQuestions(examRow[0].exam_id);
+    if (questions.length === 0) {
+      return res.status(400).json({ success: false, message: 'Belum ada soal untuk ujian ini' });
+    }
+
+    // Gabungkan jawaban yang tersimpan selama ujian dengan kiriman terakhir,
+    // supaya jawaban yang gagal terkirim di salah satu jalur tetap dinilai.
+    const [answerRows] = await db.query(
+      'SELECT question_id, jawaban_terpilih FROM student_answers WHERE student_exam_id = ?',
+      [student_exam_id]
+    );
+    const submitted = isPlainObject(req.body.answers) ? req.body.answers : {};
+    const allAnswers = { ...answersFromRows(answerRows), ...submitted };
+    const finalAnswers = Object.fromEntries(
+      questions.filter((q) => q.id in allAnswers).map((q) => [q.id, allAnswers[q.id]])
+    );
+    const { score: scoreVal, review } = scoreExam(questions, finalAnswers);
 
     const findCompleted = async () => {
       const [rows] = await db.query(
@@ -1111,7 +1055,7 @@ app.post('/api/exam/finish', async (req, res) => {
         `UPDATE student_exams
          SET score = ?, skor_akhir = ?, status = 'completed', duration = ?, detail_jawaban = ?, finished_at = NOW()
          WHERE id = ? AND status <> 'completed'`,
-        [scoreVal, scoreVal, durationVal, answersString, student_exam_id]
+        [scoreVal, scoreVal, durationVal, JSON.stringify(finalAnswers), student_exam_id]
       );
       if (updated.affectedRows === 0) completed = await findCompleted();
     }
@@ -1121,7 +1065,8 @@ app.post('/api/exam/finish', async (req, res) => {
         is_completed: true,
         message: 'Ujian ini sudah selesai. Nilai yang tersimpan tidak dapat diubah.',
         final_score: Number(completed.score || 0),
-        status_bayes: completed.status_bayes
+        status_bayes: completed.status_bayes,
+        review
       });
     }
 
@@ -1149,7 +1094,8 @@ app.post('/api/exam/finish', async (req, res) => {
       success: true,
       message: 'Ujian berhasil diselesaikan!',
       final_score: scoreVal,
-      status_bayes: bayesStatus
+      status_bayes: bayesStatus,
+      review
     });
   } catch (error) {
     console.error('Error finish exam:', error);
@@ -1168,7 +1114,8 @@ app.get('/api/questions', async (req, res) => {
       params = [normalizeExamIdValue(examId)];
     }
 
-    const [rows] = await db.query(query, params);
+    const [allRows] = await db.query(query, params);
+    const rows = allRows.map(withoutAnswerKey);
     return res.json({ success: true, total: rows.length, questions: rows, data: rows });
   } catch (error) {
     console.error('Error fetching /api/questions:', error);
@@ -1180,7 +1127,7 @@ app.get('/api/exams/:examId/questions', async (req, res) => {
   try {
     const examId = normalizeExamIdValue(req.params.examId);
 
-    const [questions] = await db.query('SELECT * FROM questions WHERE LOWER(TRIM(exam_id)) = ? ORDER BY id ASC', [examId]);
+    const questions = (await getExamQuestions(examId)).map(withoutAnswerKey);
     const [examInfo] = await db.query('SELECT * FROM exams WHERE LOWER(TRIM(id)) = ?', [examId]);
 
     return res.json({
