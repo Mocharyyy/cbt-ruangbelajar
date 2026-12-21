@@ -202,6 +202,8 @@ async function initializeDatabase() {
 
     await ensureColumnType('exams', 'id', 'VARCHAR(50) NOT NULL');
     await ensureColumnExists('exams', 'target_soal', 'INT DEFAULT 50 AFTER durasi');
+    // Kunci dan pembahasan baru bisa dilihat siswa setelah dibuka admin
+    await ensureColumnExists('exams', 'pembahasan_dibuka', 'TINYINT(1) NOT NULL DEFAULT 0');
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS questions (
@@ -528,6 +530,14 @@ async function hasFinishedAllExams(user) {
   return total > 0 && Number(rows[0].selesai) >= total;
 }
 
+async function hasOpenReview(user) {
+  const [rows] = await db.query(
+    'SELECT id FROM exams WHERE jenjang = ? AND pembahasan_dibuka = 1 LIMIT 1',
+    [resolveJenjangLabel(user.tingkat_kelas || user.kelas_id || 6)]
+  );
+  return rows.length > 0;
+}
+
 app.post('/api/student/register', async (req, res) => {
   try {
     const nama = cleanText(req.body.nama);
@@ -603,11 +613,12 @@ app.post('/api/student/verify-passcode', async (req, res) => {
     }
 
     const user = results[0];
-    if (await hasFinishedAllExams(user)) {
+    // Setelah semua ujian selesai, token hanya berlaku untuk melihat pembahasan
+    if ((await hasFinishedAllExams(user)) && !(await hasOpenReview(user))) {
       return res.status(403).json({
         success: false,
         is_finished: true,
-        message: 'Token sudah tidak berlaku karena semua ujian Anda telah selesai.'
+        message: 'Semua ujian Anda telah selesai. Anda bisa masuk lagi setelah admin membuka pembahasan.'
       });
     }
 
@@ -847,6 +858,20 @@ const getExamQuestions = async (examId) => {
   return rows;
 };
 
+const isReviewOpen = async (examId) => {
+  const [rows] = await db.query('SELECT pembahasan_dibuka FROM exams WHERE id = ?', [normalizeExamIdValue(examId)]);
+  return Boolean(rows[0]?.pembahasan_dibuka);
+};
+
+/** Jawaban tersimpan selama ujian, ditimpa oleh kiriman terakhir. */
+const getSessionAnswers = async (studentExamId, latest) => {
+  const [rows] = await db.query(
+    'SELECT question_id, jawaban_terpilih FROM student_answers WHERE student_exam_id = ?',
+    [studentExamId]
+  );
+  return { ...answersFromRows(rows), ...(isPlainObject(latest) ? latest : {}) };
+};
+
 app.get('/api/exams', async (req, res) => {
   try {
     const userId = req.query.user_id;
@@ -935,7 +960,8 @@ app.post('/api/student/start-exam', async (req, res) => {
         is_completed: true,
         message: 'Ujian ini sudah Anda selesaikan dan tidak dapat dikerjakan lagi.',
         student_exam_id: completedExam[0].id,
-        final_score: Number(completedExam[0].score || 0)
+        final_score: Number(completedExam[0].score || 0),
+        review_open: await isReviewOpen(examIdStr)
       });
     }
 
@@ -1027,16 +1053,12 @@ app.post('/api/exam/finish', async (req, res) => {
 
     // Gabungkan jawaban yang tersimpan selama ujian dengan kiriman terakhir,
     // supaya jawaban yang gagal terkirim di salah satu jalur tetap dinilai.
-    const [answerRows] = await db.query(
-      'SELECT question_id, jawaban_terpilih FROM student_answers WHERE student_exam_id = ?',
-      [student_exam_id]
-    );
-    const submitted = isPlainObject(req.body.answers) ? req.body.answers : {};
-    const allAnswers = { ...answersFromRows(answerRows), ...submitted };
+    const allAnswers = await getSessionAnswers(student_exam_id, req.body.answers);
     const finalAnswers = Object.fromEntries(
       questions.filter((q) => q.id in allAnswers).map((q) => [q.id, allAnswers[q.id]])
     );
-    const { score: scoreVal, review } = scoreExam(questions, finalAnswers);
+    const { score: scoreVal, review: fullReview } = scoreExam(questions, finalAnswers);
+    const review = (await isReviewOpen(examRow[0].exam_id)) ? fullReview : undefined;
 
     const findCompleted = async () => {
       const [rows] = await db.query(
@@ -1100,6 +1122,43 @@ app.post('/api/exam/finish', async (req, res) => {
   } catch (error) {
     console.error('Error finish exam:', error);
     return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.post('/api/student/review', async (req, res) => {
+  try {
+    const { user_id } = req.body;
+    const examId = normalizeExamIdValue(req.body.exam_id);
+    if (!(await isReviewOpen(examId))) {
+      return res.status(403).json({ success: false, message: 'Pembahasan belum dibuka oleh admin.' });
+    }
+
+    const [sessions] = await db.query(
+      `SELECT id, score, detail_jawaban FROM student_exams
+       WHERE user_id = ? AND LOWER(TRIM(exam_id)) = ? AND status = 'completed' ORDER BY id LIMIT 1`,
+      [user_id ?? null, examId]
+    );
+    if (sessions.length === 0) {
+      return res.status(403).json({ success: false, message: 'Selesaikan ujian ini dulu untuk melihat pembahasan.' });
+    }
+
+    const [session] = sessions;
+    let submitted = null;
+    try {
+      submitted = JSON.parse(session.detail_jawaban);
+    } catch {}
+    const answers = await getSessionAnswers(session.id, submitted);
+    const { review } = scoreExam(await getExamQuestions(examId), answers);
+    return res.json({
+      success: true,
+      student_exam_id: session.id,
+      final_score: Number(session.score || 0),
+      answers,
+      review
+    });
+  } catch (error) {
+    console.error('Error student review:', error);
+    return res.status(500).json({ success: false, message: 'Terjadi kesalahan sistem' });
   }
 });
 
@@ -1250,6 +1309,44 @@ app.get('/api/admin/users', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching users:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.get('/api/admin/exams', async (req, res) => {
+  try {
+    const [rows] = await db.query(`
+      SELECT e.id, e.pembahasan_dibuka,
+        (SELECT COUNT(DISTINCT se.user_id) FROM student_exams se
+         JOIN users u ON u.id = se.user_id
+         WHERE LOWER(TRIM(se.exam_id)) = e.id AND se.status <> 'completed') AS belum_selesai
+      FROM exams e
+    `);
+    return res.json({
+      success: true,
+      exams: rows.map((row) => ({ ...row, pembahasan_dibuka: Boolean(row.pembahasan_dibuka) }))
+    });
+  } catch (error) {
+    console.error('Error fetching admin exams:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+});
+
+app.put('/api/admin/exams/:id/pembahasan', async (req, res) => {
+  try {
+    const { dibuka } = req.body || {};
+    if (typeof dibuka !== 'boolean') {
+      return res.status(400).json({ success: false, message: 'Nilai dibuka harus true atau false' });
+    }
+    const examId = normalizeExamIdValue(req.params.id);
+    const [rows] = await db.query('SELECT id FROM exams WHERE id = ?', [examId]);
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Ujian tidak ditemukan' });
+    }
+    await db.query('UPDATE exams SET pembahasan_dibuka = ? WHERE id = ?', [dibuka ? 1 : 0, examId]);
+    return res.json({ success: true, pembahasan_dibuka: dibuka });
+  } catch (error) {
+    console.error('Error update pembahasan:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 });
