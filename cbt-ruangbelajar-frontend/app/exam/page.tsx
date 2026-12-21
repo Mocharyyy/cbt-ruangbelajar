@@ -42,9 +42,6 @@ function ExamContent() {
   const [studentExamId, setStudentExamId] = useState<string>('');
   const [startError, setStartError] = useState('');
   const [submitError, setSubmitError] = useState('');
-  const [completedScore, setCompletedScore] = useState<number | null>(null);
-  const [isReviewOpen, setIsReviewOpen] = useState(false);
-  const [reviewError, setReviewError] = useState('');
   const [isInitializing, setIsInitializing] = useState(true);
 
   const [isExamStarted, setIsExamStarted] = useState(false);
@@ -58,7 +55,7 @@ function ExamContent() {
   // Soal sesuai urutan dari API; `questionGroups` sudah diacak per kelompok.
   const [rawQuestions, setRawQuestions] = useState<any[]>([]);
   const [shuffledGroups, setShuffledGroups] = useState<any[][]>([]);
-  // Kunci dan nilai per soal dari server, hanya ada jika pembahasan dibuka.
+  // Kunci dan nilai per soal dari server, hanya ada setelah ujian selesai.
   const [review, setReview] = useState<Record<string, any>>({});
   const questionGroups = useMemo(
     () =>
@@ -142,10 +139,9 @@ function ExamContent() {
       user_id: Number(currentUserId) || currentUserId,
       exam_id: examId,
     })
-      .then((data) => {
+      .then(async (data) => {
         if (data.is_completed) {
-          setCompletedScore(Number(data.final_score) || 0);
-          setIsReviewOpen(Boolean(data.review_open));
+          await loadFinishedExam();
         } else if (data.student_exam_id) {
           setStudentExamId(String(data.student_exam_id));
         } else {
@@ -326,26 +322,21 @@ function ExamContent() {
     setIsResultModalOpen(true);
   };
 
-  const handleOpenReview = async () => {
-    setReviewError('');
-    try {
-      const data = await callExamLifecycleApi('review', {
-        user_id: Number(currentUserId) || currentUserId,
-        exam_id: examId,
-      });
-      if (!data.success) {
-        setReviewError(data.message || 'Pembahasan tidak dapat dibuka.');
-        return;
-      }
-      setStudentExamId(String(data.student_exam_id));
-      setAnswers(data.answers);
-      setReview(data.review);
-      setIsExamStarted(true);
-      setCompletedScore(null);
-      showResult(Number(data.final_score) || 0);
-    } catch {
-      setReviewError('Tidak dapat terhubung ke server.');
+  /** Ujian yang sudah selesai langsung menampilkan hasil dan pembahasan. */
+  const loadFinishedExam = async () => {
+    const data = await callExamLifecycleApi('review', {
+      user_id: Number(currentUserId) || currentUserId,
+      exam_id: examId,
+    });
+    if (!data.success) {
+      setStartError(data.message || 'Hasil ujian tidak dapat dibuka.');
+      return;
     }
+    setStudentExamId(String(data.student_exam_id));
+    setAnswers(data.answers);
+    setReview(data.review);
+    setIsExamStarted(true);
+    showResult(Number(data.final_score) || 0);
   };
 
   const handleFinishExam = async () => {
@@ -369,14 +360,8 @@ function ExamContent() {
 
       const finalScore = Number(data.final_score) || 0;
       localStorage.setItem(scoreKey, String(finalScore));
-      if (data.review) {
-        setReview(data.review);
-        showResult(finalScore);
-      } else {
-        // Pembahasan masih ditutup admin: tampilkan nilainya saja.
-        setIsExamFinished(true);
-        setCompletedScore(finalScore);
-      }
+      setReview(data.review || {});
+      showResult(finalScore);
     } catch (error) {
       console.error('Error saat menyelesaikan ujian:', error);
       setSubmitError(
@@ -434,53 +419,26 @@ function ExamContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isExamStarted, isExamFinished, timeLeft, questions]);
 
-  if (completedScore !== null || startError) {
+  if (startError) {
     return (
       <div className="min-h-screen bg-[#eaf7f7] flex flex-col items-center justify-center p-6 text-center font-sans">
         <div className="max-w-md w-full bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
           <h1 className="text-xl font-extrabold text-[#2a3038] mb-2">
-            {startError ? 'Ujian Belum Bisa Dibuka' : 'Ujian Sudah Selesai'}
+            Ujian Belum Bisa Dibuka
           </h1>
-          <p className="text-sm text-slate-600 mb-6">
-            {startError ||
-              'Setiap ujian hanya dapat dikerjakan 1 kali. Nilai Anda sudah tersimpan dan tidak dapat diubah.'}
-          </p>
-          {completedScore !== null && (
-            <p className="text-5xl font-extrabold text-[#327ca6] mb-6">
-              {completedScore}
-            </p>
-          )}
-          {completedScore !== null && (
-            <p className="text-sm text-slate-500 mb-6">
-              {reviewError ||
-                (isReviewOpen
-                  ? 'Pembahasan sudah dibuka.'
-                  : 'Pembahasan akan tersedia di dashboard setelah dibuka oleh admin.')}
-            </p>
-          )}
-          <div className="flex gap-3">
-            {isReviewOpen && !startError && (
-              <button
-                type="button"
-                onClick={handleOpenReview}
-                className="flex-1 py-3 bg-[#40b159] text-white font-bold rounded-full cursor-pointer"
-              >
-                Lihat Pembahasan
-              </button>
-            )}
-            {startError && (
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="flex-1 py-3 bg-[#40b159] text-white font-bold rounded-full cursor-pointer"
-              >
-                Coba Lagi
-              </button>
-            )}
+          <p className="text-sm text-slate-600 mb-6">{startError}</p>
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="py-3 bg-[#40b159] text-white font-bold rounded-full cursor-pointer"
+            >
+              Coba Lagi
+            </button>
             <button
               type="button"
               onClick={() => router.push('/dashboard')}
-              className="flex-1 py-3 text-[#40b159] border-2 border-[#40b159] font-bold rounded-full cursor-pointer"
+              className="py-3 text-[#40b159] border-2 border-[#40b159] font-bold rounded-full cursor-pointer"
             >
               Kembali ke Dashboard
             </button>
@@ -519,8 +477,8 @@ function ExamContent() {
               soal.
             </li>
             <li>
-              Nilai muncul setelah Anda mengakhiri ujian. Kunci jawaban dan
-              pembahasan bisa dilihat setelah dibuka oleh admin.
+              Nilai dan pembahasan langsung muncul setelah Anda mengakhiri
+              ujian.
             </li>
             <li>
               Ujian hanya dapat dikerjakan <b>1 kali</b>. Setelah selesai, nilai
@@ -1234,8 +1192,8 @@ function ExamContent() {
       )}
 
       {isResultModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl p-6 md:p-8 border border-gray-100 animate-in fade-in zoom-in duration-200">
+        <div className="fixed inset-0 z-50 flex bg-black/60 backdrop-blur-xs p-4 overflow-y-auto">
+          <div className="m-auto bg-white w-full max-w-3xl rounded-2xl shadow-2xl p-6 md:p-8 border border-gray-100 animate-in fade-in zoom-in duration-200">
             <div className="text-center mb-6">
               <h1 className="text-xl md:text-2xl font-bold text-gray-700 tracking-wide mb-1">
                 Paket Ujian CBT - Ruang Belajar

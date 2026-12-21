@@ -202,8 +202,6 @@ async function initializeDatabase() {
 
     await ensureColumnType('exams', 'id', 'VARCHAR(50) NOT NULL');
     await ensureColumnExists('exams', 'target_soal', 'INT DEFAULT 50 AFTER durasi');
-    // Kunci dan pembahasan baru bisa dilihat siswa setelah dibuka admin
-    await ensureColumnExists('exams', 'pembahasan_dibuka', 'TINYINT(1) NOT NULL DEFAULT 0');
 
     await db.query(`
       CREATE TABLE IF NOT EXISTS questions (
@@ -516,28 +514,6 @@ const SAME_STUDENT_SQL = `
   AND COALESCE(NULLIF(tingkat_kelas, ''), kelas_id, '') = ?
 `;
 
-async function hasFinishedAllExams(user) {
-  const jenjang = resolveJenjangLabel(user.tingkat_kelas || user.kelas_id || 6);
-  const [rows] = await db.query(
-    `SELECT COUNT(DISTINCT e.id) AS total, COUNT(DISTINCT se.exam_id) AS selesai
-     FROM exams e
-     LEFT JOIN student_exams se
-       ON LOWER(TRIM(se.exam_id)) = e.id AND se.user_id = ? AND se.status = 'completed'
-     WHERE e.jenjang = ?`,
-    [user.id, jenjang]
-  );
-  const total = Number(rows[0]?.total || 0);
-  return total > 0 && Number(rows[0].selesai) >= total;
-}
-
-async function hasOpenReview(user) {
-  const [rows] = await db.query(
-    'SELECT id FROM exams WHERE jenjang = ? AND pembahasan_dibuka = 1 LIMIT 1',
-    [resolveJenjangLabel(user.tingkat_kelas || user.kelas_id || 6)]
-  );
-  return rows.length > 0;
-}
-
 app.post('/api/student/register', async (req, res) => {
   try {
     const nama = cleanText(req.body.nama);
@@ -613,15 +589,6 @@ app.post('/api/student/verify-passcode', async (req, res) => {
     }
 
     const user = results[0];
-    // Setelah semua ujian selesai, token hanya berlaku untuk melihat pembahasan
-    if ((await hasFinishedAllExams(user)) && !(await hasOpenReview(user))) {
-      return res.status(403).json({
-        success: false,
-        is_finished: true,
-        message: 'Semua ujian Anda telah selesai. Anda bisa masuk lagi setelah admin membuka pembahasan.'
-      });
-    }
-
     await db.query(
       'UPDATE users SET login_count = COALESCE(login_count, 0) + 1, last_login = CURRENT_TIMESTAMP WHERE id = ?',
       [user.id]
@@ -858,11 +825,6 @@ const getExamQuestions = async (examId) => {
   return rows;
 };
 
-const isReviewOpen = async (examId) => {
-  const [rows] = await db.query('SELECT pembahasan_dibuka FROM exams WHERE id = ?', [normalizeExamIdValue(examId)]);
-  return Boolean(rows[0]?.pembahasan_dibuka);
-};
-
 /** Jawaban tersimpan selama ujian, ditimpa oleh kiriman terakhir. */
 const getSessionAnswers = async (studentExamId, latest) => {
   const [rows] = await db.query(
@@ -960,8 +922,7 @@ app.post('/api/student/start-exam', async (req, res) => {
         is_completed: true,
         message: 'Ujian ini sudah Anda selesaikan dan tidak dapat dikerjakan lagi.',
         student_exam_id: completedExam[0].id,
-        final_score: Number(completedExam[0].score || 0),
-        review_open: await isReviewOpen(examIdStr)
+        final_score: Number(completedExam[0].score || 0)
       });
     }
 
@@ -1057,8 +1018,7 @@ app.post('/api/exam/finish', async (req, res) => {
     const finalAnswers = Object.fromEntries(
       questions.filter((q) => q.id in allAnswers).map((q) => [q.id, allAnswers[q.id]])
     );
-    const { score: scoreVal, review: fullReview } = scoreExam(questions, finalAnswers);
-    const review = (await isReviewOpen(examRow[0].exam_id)) ? fullReview : undefined;
+    const { score: scoreVal, review } = scoreExam(questions, finalAnswers);
 
     const findCompleted = async () => {
       const [rows] = await db.query(
@@ -1129,9 +1089,6 @@ app.post('/api/student/review', async (req, res) => {
   try {
     const { user_id } = req.body;
     const examId = normalizeExamIdValue(req.body.exam_id);
-    if (!(await isReviewOpen(examId))) {
-      return res.status(403).json({ success: false, message: 'Pembahasan belum dibuka oleh admin.' });
-    }
 
     const [sessions] = await db.query(
       `SELECT id, score, detail_jawaban FROM student_exams
@@ -1309,44 +1266,6 @@ app.get('/api/admin/users', async (req, res) => {
     });
   } catch (error) {
     console.error('Error fetching users:', error);
-    return res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-app.get('/api/admin/exams', async (req, res) => {
-  try {
-    const [rows] = await db.query(`
-      SELECT e.id, e.pembahasan_dibuka,
-        (SELECT COUNT(DISTINCT se.user_id) FROM student_exams se
-         JOIN users u ON u.id = se.user_id
-         WHERE LOWER(TRIM(se.exam_id)) = e.id AND se.status <> 'completed') AS belum_selesai
-      FROM exams e
-    `);
-    return res.json({
-      success: true,
-      exams: rows.map((row) => ({ ...row, pembahasan_dibuka: Boolean(row.pembahasan_dibuka) }))
-    });
-  } catch (error) {
-    console.error('Error fetching admin exams:', error);
-    return res.status(500).json({ success: false, message: error.message });
-  }
-});
-
-app.put('/api/admin/exams/:id/pembahasan', async (req, res) => {
-  try {
-    const { dibuka } = req.body || {};
-    if (typeof dibuka !== 'boolean') {
-      return res.status(400).json({ success: false, message: 'Nilai dibuka harus true atau false' });
-    }
-    const examId = normalizeExamIdValue(req.params.id);
-    const [rows] = await db.query('SELECT id FROM exams WHERE id = ?', [examId]);
-    if (rows.length === 0) {
-      return res.status(404).json({ success: false, message: 'Ujian tidak ditemukan' });
-    }
-    await db.query('UPDATE exams SET pembahasan_dibuka = ? WHERE id = ?', [dibuka ? 1 : 0, examId]);
-    return res.json({ success: true, pembahasan_dibuka: dibuka });
-  } catch (error) {
-    console.error('Error update pembahasan:', error);
     return res.status(500).json({ success: false, message: error.message });
   }
 });
