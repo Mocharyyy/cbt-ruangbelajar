@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { getShuffledGroups } from '../lib/questionGroups';
+import { useExamLock } from '../lib/useExamLock';
 
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
@@ -65,6 +66,9 @@ function ExamContent() {
     [shuffledGroups, review]
   );
   const questions = useMemo(() => questionGroups.flat(), [questionGroups]);
+  const { hasLeft, enter: enterExamLock } = useExamLock(
+    isExamStarted && !isExamFinished && questions.length > 0
+  );
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<{ [key: number]: any }>({});
   const [timeLeft, setTimeLeft] = useState(90 * 60);
@@ -484,12 +488,20 @@ function ExamContent() {
               Ujian hanya dapat dikerjakan <b>1 kali</b>. Setelah selesai, nilai
               tidak dapat diubah.
             </li>
+            <li>
+              <b>Jangan keluar dari halaman ujian.</b> Alarm akan berbunyi jika
+              Anda menekan tombol Home, membuka aplikasi lain, atau mematikan
+              layar.
+            </li>
           </ol>
         </div>
 
         <div className="flex items-center justify-center gap-4 w-full max-w-xl">
           <button
-            onClick={() => setIsExamStarted(true)}
+            onClick={() => {
+              if (questions.length > 0) enterExamLock();
+              setIsExamStarted(true);
+            }}
             className="flex-1 py-3.5 px-6 bg-[#40b159] hover:bg-[#369a4c] text-white font-bold rounded-full transition shadow-md text-center cursor-pointer"
           >
             Mulai Mengerjakan
@@ -1135,6 +1147,35 @@ function ExamContent() {
           </button>
         </div>
       </footer>
+
+      {hasLeft && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="exam-lock-title"
+          className="fixed inset-0 z-[60] flex bg-rose-700 p-4 overflow-y-auto"
+        >
+          <div className="m-auto w-full max-w-md bg-white rounded-2xl p-6 md:p-8 text-center">
+            <h2
+              id="exam-lock-title"
+              className="text-xl font-extrabold text-rose-700 mb-2"
+            >
+              Anda keluar dari ujian
+            </h2>
+            <p className="text-sm text-slate-600 mb-6">
+              Ujian belum selesai. Tekan tombol di bawah untuk mematikan alarm
+              dan melanjutkan. Jawaban Anda masih tersimpan.
+            </p>
+            <button
+              type="button"
+              onClick={enterExamLock}
+              className="w-full py-3 bg-[#40b159] hover:bg-[#369a4c] text-white font-bold rounded-full cursor-pointer"
+            >
+              Kembali ke Ujian
+            </button>
+          </div>
+        </div>
+      )}
 
       {showQuestionModal && (
         <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
