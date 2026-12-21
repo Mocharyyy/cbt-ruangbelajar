@@ -5,6 +5,7 @@ export const fetchCache = 'force-no-store';
 
 import { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
+import { adminFetch } from '../lib/adminApi';
 
 interface ExamCardConfig {
   exam_id: string;
@@ -59,6 +60,12 @@ const EXAM_CARDS: ExamCardConfig[] = [
   },
 ];
 
+interface ReviewState {
+  id: string;
+  pembahasan_dibuka: boolean;
+  belum_selesai: number;
+}
+
 const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_URL || 'https://139.190.107.150.sslip.io'
 ).replace(/\/+$/, '');
@@ -67,6 +74,60 @@ export default function AdminExamCardsPage() {
   const [countsByExam, setCountsByExam] = useState<Record<string, number>>({});
   const [loadingCounts, setLoadingCounts] = useState(true);
   const [errorMessage, setErrorMessage] = useState('');
+  const [reviews, setReviews] = useState<Record<string, ReviewState>>({});
+  const [savingId, setSavingId] = useState('');
+
+  const fetchReviews = useCallback(async () => {
+    try {
+      const res = await adminFetch('/api/admin/exams', { cache: 'no-store' });
+      const data = await res.json();
+      if (!data.success) throw new Error(data.message);
+      setReviews(
+        Object.fromEntries(data.exams.map((e: ReviewState) => [e.id, e]))
+      );
+    } catch (err) {
+      console.error('Gagal memuat status pembahasan:', err);
+      setErrorMessage('Gagal memuat status pembahasan dari server.');
+    }
+  }, []);
+
+  const toggleReview = async (card: ExamCardConfig, review: ReviewState) => {
+    const dibuka = !review.pembahasan_dibuka;
+    if (dibuka) {
+      const warning =
+        review.belum_selesai > 0
+          ? `\n\nMasih ada ${review.belum_selesai} siswa yang sudah mulai tetapi belum selesai.`
+          : '';
+      if (
+        !confirm(
+          `Buka pembahasan ${card.judul}? Siswa yang sudah selesai bisa melihat kunci jawaban.${warning}`
+        )
+      )
+        return;
+    }
+
+    setSavingId(card.exam_id);
+    try {
+      const res = await adminFetch(
+        `/api/admin/exams/${encodeURIComponent(card.exam_id)}/pembahasan`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dibuka }),
+        }
+      );
+      const data = await res.json();
+      if (!data.success) throw new Error(data.message);
+      setReviews((prev) => ({
+        ...prev,
+        [card.exam_id]: { ...review, pembahasan_dibuka: dibuka },
+      }));
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal mengubah pembahasan.');
+    } finally {
+      setSavingId('');
+    }
+  };
 
   const fetchAllCardCounts = useCallback(async () => {
     try {
@@ -109,7 +170,8 @@ export default function AdminExamCardsPage() {
 
   useEffect(() => {
     fetchAllCardCounts();
-  }, [fetchAllCardCounts]);
+    fetchReviews();
+  }, [fetchAllCardCounts, fetchReviews]);
 
   return (
     <div className="min-h-screen bg-slate-100 p-6 md:p-10 font-sans text-slate-800">
@@ -126,7 +188,10 @@ export default function AdminExamCardsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={fetchAllCardCounts}
+              onClick={() => {
+                fetchAllCardCounts();
+                fetchReviews();
+              }}
               className="bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 px-4 py-2 rounded-xl text-sm font-bold transition shadow-sm cursor-pointer"
             >
               ↻ Refresh
@@ -160,6 +225,7 @@ export default function AdminExamCardsPage() {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
           {EXAM_CARDS.map((card) => {
+            const review = reviews[card.exam_id];
             const currentCount = countsByExam[card.exam_id] ?? 0;
             const progressPct = Math.min(
               100,
@@ -210,7 +276,33 @@ export default function AdminExamCardsPage() {
                   </div>
                 </div>
 
-                <div className="pt-2 border-t border-slate-100">
+                <div className="pt-3 border-t border-slate-100 space-y-3">
+                  {review && (
+                    <div className="flex items-center justify-between gap-2 text-sm">
+                      <span>
+                        Pembahasan:{' '}
+                        <b
+                          className={
+                            review.pembahasan_dibuka
+                              ? 'text-emerald-700'
+                              : 'text-slate-500'
+                          }
+                        >
+                          {review.pembahasan_dibuka ? 'Dibuka' : 'Ditutup'}
+                        </b>
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingId === card.exam_id}
+                        onClick={() => toggleReview(card, review)}
+                        className="border border-slate-300 hover:bg-slate-50 px-3 py-1.5 rounded-lg font-bold disabled:opacity-50 cursor-pointer"
+                      >
+                        {review.pembahasan_dibuka
+                          ? 'Tutup Pembahasan'
+                          : 'Buka Pembahasan'}
+                      </button>
+                    </div>
+                  )}
                   <Link
                     href={`/admin/questions?exam_id=${encodeURIComponent(card.exam_id)}`}
                     className="block w-full text-center bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-sm font-bold transition shadow-sm"

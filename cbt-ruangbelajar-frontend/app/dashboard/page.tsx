@@ -26,6 +26,7 @@ interface ExamPackage {
   target_soal?: number;
   is_completed?: boolean;
   score?: number | null;
+  pembahasan_dibuka?: number | boolean;
 }
 
 const API_BASE_URL = (
@@ -379,13 +380,13 @@ export default function DashboardPage() {
               <div className="pt-4 border-t border-slate-100 mt-4">
                 <button
                   type="button"
-                  disabled={exam.is_completed}
+                  disabled={exam.is_completed && !exam.pembahasan_dibuka}
                   onClick={() => handleMulaiUjian(exam.id)}
                   className="w-full bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed text-white font-bold py-3 px-4 rounded-2xl transition duration-200 flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                 >
                   <span>
                     {exam.is_completed
-                      ? `Sudah Dikerjakan • Nilai ${exam.score ?? 0}`
+                      ? `${exam.pembahasan_dibuka ? 'Lihat Pembahasan' : 'Sudah Dikerjakan'} • Nilai ${exam.score ?? 0}`
                       : 'Mulai Kerjakan'}
                   </span>
                   <svg

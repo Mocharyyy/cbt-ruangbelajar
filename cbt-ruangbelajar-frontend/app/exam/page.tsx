@@ -43,6 +43,8 @@ function ExamContent() {
   const [startError, setStartError] = useState('');
   const [submitError, setSubmitError] = useState('');
   const [completedScore, setCompletedScore] = useState<number | null>(null);
+  const [isReviewOpen, setIsReviewOpen] = useState(false);
+  const [reviewError, setReviewError] = useState('');
   const [isInitializing, setIsInitializing] = useState(true);
 
   const [isExamStarted, setIsExamStarted] = useState(false);
@@ -55,7 +57,16 @@ function ExamContent() {
 
   // Soal sesuai urutan dari API; `questionGroups` sudah diacak per kelompok.
   const [rawQuestions, setRawQuestions] = useState<any[]>([]);
-  const [questionGroups, setQuestionGroups] = useState<any[][]>([]);
+  const [shuffledGroups, setShuffledGroups] = useState<any[][]>([]);
+  // Kunci dan nilai per soal dari server, hanya ada jika pembahasan dibuka.
+  const [review, setReview] = useState<Record<string, any>>({});
+  const questionGroups = useMemo(
+    () =>
+      shuffledGroups.map((group) =>
+        group.map((q) => ({ ...q, ...review[q.id] }))
+      ),
+    [shuffledGroups, review]
+  );
   const questions = useMemo(() => questionGroups.flat(), [questionGroups]);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answers, setAnswers] = useState<{ [key: number]: any }>({});
@@ -72,13 +83,14 @@ function ExamContent() {
   });
 
   const callExamLifecycleApi = async (
-    action: 'start' | 'answer' | 'finish',
+    action: 'start' | 'answer' | 'finish' | 'review',
     payload: Record<string, any>
   ) => {
     const endpointMap = {
       start: `${API_BASE_URL}/api/student/start-exam`,
       answer: `${API_BASE_URL}/api/student/answer`,
       finish: `${API_BASE_URL}/api/exam/finish`,
+      review: `${API_BASE_URL}/api/student/review`,
     };
 
     const res = await fetch(endpointMap[action], {
@@ -133,6 +145,7 @@ function ExamContent() {
       .then((data) => {
         if (data.is_completed) {
           setCompletedScore(Number(data.final_score) || 0);
+          setIsReviewOpen(Boolean(data.review_open));
         } else if (data.student_exam_id) {
           setStudentExamId(String(data.student_exam_id));
         } else {
@@ -203,19 +216,19 @@ function ExamContent() {
 
   useEffect(() => {
     if (isInitializing || isSessionPending) return;
-    setQuestionGroups(getShuffledGroups(rawQuestions, orderKey));
+    setShuffledGroups(getShuffledGroups(rawQuestions, orderKey));
   }, [rawQuestions, isInitializing, isSessionPending, orderKey]);
 
   // Pulihkan jawaban setelah refresh supaya tetap ikut dinilai.
   useEffect(() => {
-    if (isInitializing || isSessionPending || currentUserId === 'guest') return;
+    if (isInitializing || isSessionPending || isExamFinished) return;
     try {
       const saved = JSON.parse(localStorage.getItem(answersKey) || '{}');
       if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
         setAnswers(saved);
       }
     } catch {}
-  }, [isInitializing, isSessionPending, currentUserId, answersKey]);
+  }, [isInitializing, isSessionPending, isExamFinished, answersKey]);
 
   const formatTime = (seconds: number) => {
     const h = Math.floor(seconds / 3600)
@@ -303,6 +316,38 @@ function ExamContent() {
     if (isExamFinished) setIsResultModalOpen(true);
   };
 
+  const showResult = (finalScore: number) => {
+    setIsExamFinished(true);
+    setExamResultData({
+      score: finalScore,
+      status:
+        finalScore >= 80 ? 'Tinggi' : finalScore >= 60 ? 'Sedang' : 'Rendah',
+    });
+    setIsResultModalOpen(true);
+  };
+
+  const handleOpenReview = async () => {
+    setReviewError('');
+    try {
+      const data = await callExamLifecycleApi('review', {
+        user_id: Number(currentUserId) || currentUserId,
+        exam_id: examId,
+      });
+      if (!data.success) {
+        setReviewError(data.message || 'Pembahasan tidak dapat dibuka.');
+        return;
+      }
+      setStudentExamId(String(data.student_exam_id));
+      setAnswers(data.answers);
+      setReview(data.review);
+      setIsExamStarted(true);
+      setCompletedScore(null);
+      showResult(Number(data.final_score) || 0);
+    } catch {
+      setReviewError('Tidak dapat terhubung ke server.');
+    }
+  };
+
   const handleFinishExam = async () => {
     if (isSubmitting || isExamFinished) return;
     setIsSubmitting(true);
@@ -323,19 +368,15 @@ function ExamContent() {
       }
 
       const finalScore = Number(data.final_score) || 0;
-      const review = data.review || {};
-      setQuestionGroups((groups) =>
-        groups.map((group) => group.map((q) => ({ ...q, ...review[q.id] })))
-      );
-
-      setIsExamFinished(true);
       localStorage.setItem(scoreKey, String(finalScore));
-      setExamResultData({
-        score: finalScore,
-        status:
-          finalScore >= 80 ? 'Tinggi' : finalScore >= 60 ? 'Sedang' : 'Rendah',
-      });
-      setIsResultModalOpen(true);
+      if (data.review) {
+        setReview(data.review);
+        showResult(finalScore);
+      } else {
+        // Pembahasan masih ditutup admin: tampilkan nilainya saja.
+        setIsExamFinished(true);
+        setCompletedScore(finalScore);
+      }
     } catch (error) {
       console.error('Error saat menyelesaikan ujian:', error);
       setSubmitError(
@@ -409,7 +450,24 @@ function ExamContent() {
               {completedScore}
             </p>
           )}
+          {completedScore !== null && (
+            <p className="text-sm text-slate-500 mb-6">
+              {reviewError ||
+                (isReviewOpen
+                  ? 'Pembahasan sudah dibuka.'
+                  : 'Pembahasan akan tersedia di dashboard setelah dibuka oleh admin.')}
+            </p>
+          )}
           <div className="flex gap-3">
+            {isReviewOpen && !startError && (
+              <button
+                type="button"
+                onClick={handleOpenReview}
+                className="flex-1 py-3 bg-[#40b159] text-white font-bold rounded-full cursor-pointer"
+              >
+                Lihat Pembahasan
+              </button>
+            )}
             {startError && (
               <button
                 type="button"
@@ -461,7 +519,8 @@ function ExamContent() {
               soal.
             </li>
             <li>
-              Kunci jawaban dan pembahasan muncul setelah Anda mengakhiri ujian.
+              Nilai muncul setelah Anda mengakhiri ujian. Kunci jawaban dan
+              pembahasan bisa dilihat setelah dibuka oleh admin.
             </li>
             <li>
               Ujian hanya dapat dikerjakan <b>1 kali</b>. Setelah selesai, nilai
